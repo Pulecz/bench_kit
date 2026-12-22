@@ -1,0 +1,404 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""A web page's own clocks in Chromium and Firefox, as kit rows (T-080, DESIGN 16, D-067; spike S14).
+
+    uv run --script tools/browserbench.py --page LABEL=URL [--page ...] [--mark NAME[@LABEL,...] ...]
+        [--before-run LABEL=CMD ...] --runs N --out FILE.csv
+
+Per engine x page x run, in a fresh browsing context, headless: `ttfb_ms`, `response_end_ms` (0.2.40: the last byte
+of the document, so a streamed page splits the server's time from the browser's; Chromium only, an invalid row in
+Firefox, whose own clock stops at the first part of a streamed page: T-128), `dcl_ms`, `load_ms`, one `mark:<name>`
+row per asked mark (times, from the page's time origin); `fcp_ms`, `lcp_ms` (frame times: the note names them so);
+`longtask_max_ms` where the engine has the Long Tasks API, else an invalid row "not available" (never 0); the
+driver's `nav_wall_ms` (the navigation command until the load event, on the driver's clock); and the in-run monitor's
+foreign cores (D-026). The observers are registered before the page's first script (S14 phase 1b). A mark that never
+comes within the timeout is an invalid row with that reason. `--mark NAME` is asked on every page; `NAME@LABEL,...`
+only on those pages, so a page that never sets a mark (a grid mark on a page without a grid) does not wait the whole
+timeout for it on every run. `--before-run LABEL=CMD` (0.2.32, D-073) runs `sh -c CMD` before every run of that page in
+each engine, outside the timed window and the monitor's (a cold page: drop the server's files from the page cache and
+restart it); its output goes to `<out>.before-run.log`, and a command that fails or outlasts 300 s makes that run's
+rows invalid with the reason, never the batch. `--redact-page LABEL` (0.2.40, D-081) keeps that page's URL out of
+the manifest and the error notes (`<redacted>`): a page whose path names a private record.
+
+The module imports only the standard library; the drivers import playwright (Chromium) and websockets (Firefox's
+WebDriver BiDi) when they start, so `tools/browserbench.py` runs it under `uv run --script` with both pinned (D-067).
+Each browser runs in its own process group and is stopped by it, never by name (D-002).
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import clean, manifest, marker, results
+from .probes import disturb
+
+CHROMIUM = "/usr/bin/chromium"
+FIREFOX = "/usr/bin/firefox"
+ENGINES = ("chromium", "firefox")
+HOOK_S = 300  # the longest a --before-run command may take
+# A clock an engine gives and gets wrong: an invalid row with the reason, never the number (T-128, D-149)
+WRONG = {("firefox", "response_end"): "not available: firefox's responseEnd is the end of a streamed page's first part, not its last byte"}
+FRAME_NOTE = "a frame time: when a frame carrying the content was produced (headless; DESIGN 16)"
+
+# Before the page's first script (Playwright add_init_script, BiDi script.addPreloadScript). An entry type the engine
+# does not list in `supportedEntryTypes` is null, never an empty list: Firefox observes "longtask" silently (S14 1b).
+EARLY_JS = """() => {
+  const supported = (PerformanceObserver.supportedEntryTypes || []);
+  const watch = (type) => {
+    if (!supported.includes(type)) return null;
+    const seen = [];
+    try {
+      new PerformanceObserver((l) => { for (const e of l.getEntries()) seen.push(e); }).observe({ type, buffered: true });
+    } catch (e) { return null; }
+    return seen;
+  };
+  window.__bk = { longtask: watch("longtask"), lcp: watch("largest-contentful-paint") };
+}"""
+
+
+def collect_js(marks, timeout_ms):
+    """The function the driver calls after the load event: waits for each asked mark (up to `timeout_ms` in all),
+    lets a late LCP entry land, and returns the page's own timings in ms from its time origin (null when absent)."""
+    return """async () => {
+  const marks = %s, deadline = performance.now() + %d;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const mark = (n) => performance.getEntriesByName(n, "mark")[0] || null;
+  while (marks.some((n) => !mark(n)) && performance.now() < deadline) await wait(10);
+  await wait(100);
+  const nav = performance.getEntriesByType("navigation")[0] || null;
+  const fcp = performance.getEntriesByName("first-contentful-paint")[0] || null;
+  const bk = window.__bk || { longtask: null, lcp: null };
+  const out = {
+    supported: PerformanceObserver.supportedEntryTypes || [],
+    early: !!window.__bk,
+    ttfb: nav ? nav.responseStart : null,
+    response_end: nav ? nav.responseEnd : null,
+    dcl: nav ? nav.domContentLoadedEventEnd : null,
+    load: nav ? nav.loadEventEnd : null,
+    fcp: fcp ? fcp.startTime : null,
+    lcp: bk.lcp && bk.lcp.length ? bk.lcp[bk.lcp.length - 1].startTime : null,
+    longtask_max: bk.longtask === null ? null : bk.longtask.reduce((a, e) => Math.max(a, e.duration), 0),
+    marks: {},
+  };
+  for (const n of marks) { const m = mark(n); out.marks[n] = m ? m.startTime : null; }
+  return JSON.stringify(out);
+}""" % (json.dumps(list(marks)), int(timeout_ms))
+
+
+def rows(engine, got, marks, nav_wall_ms):
+    """(metric, unit, value, valid, note) rows from one collected page: pure, so it is tested without a browser."""
+    out = [("nav_wall_ms", "ms", round(nav_wall_ms, 2), True, "the driver's clock: the navigation command to load")]
+    for key, metric in (("ttfb", "ttfb_ms"), ("response_end", "response_end_ms"), ("dcl", "dcl_ms"), ("load", "load_ms")):
+        why = WRONG.get((engine, key))
+        v = None if why else got.get(key)
+        out.append((metric, "ms", round(v, 2) if v is not None else "", v is not None,
+                    "" if v is not None else why or f"{engine} reported no {key}"))
+    for key, metric in (("fcp", "fcp_ms"), ("lcp", "lcp_ms")):
+        v = got.get(key)
+        out.append((metric, "ms", round(v, 2) if v is not None else "", v is not None,
+                    FRAME_NOTE if v is not None else f"{engine} reported no {key}"))
+    if "longtask" in (got.get("supported") or []) and got.get("early"):
+        out.append(("longtask_max_ms", "ms", round(got.get("longtask_max") or 0.0, 2), True, "observer at document start"))
+    else:
+        out.append(("longtask_max_ms", "ms", "", False, f"not available: {engine} has no Long Tasks API"))
+    for name in marks:
+        v = (got.get("marks") or {}).get(name)
+        out.append((f"mark:{name}", "ms", round(v, 2) if v is not None else "", v is not None,
+                    "" if v is not None else "the mark never came within the timeout"))
+    return out
+
+
+class Chromium:
+    """Playwright's Chromium driver against the system chromium (D-067), headless; a new context per run."""
+
+    def __init__(self):
+        from playwright.sync_api import sync_playwright  # noqa: PLC0415 - only under `uv run --script` (D-067)
+        self.pw = sync_playwright().start()
+        self.browser = self.pw.chromium.launch(executable_path=CHROMIUM, headless=True)
+        self.version = f"chromium {self.browser.version}"
+
+    def run(self, url, collect, timeout_s):
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 720})
+        try:
+            ctx.add_init_script(script=f"({EARLY_JS})()")
+            page = ctx.new_page()
+            t0 = time.monotonic()
+            page.goto(url, wait_until="load", timeout=timeout_s * 1000)
+            wall = (time.monotonic() - t0) * 1000
+            return json.loads(page.evaluate(collect)), wall
+        finally:
+            ctx.close()
+
+    def close(self):
+        self.browser.close()
+        self.pw.stop()
+
+
+class Firefox:
+    """The system firefox over its native WebDriver BiDi (D-067), headless, a scratch profile; a new user context per
+    run, so no run shares another's cache or storage. Its own process group, stopped by it."""
+
+    PREFS = {"browser.shell.checkDefaultBrowser": False, "app.update.disabledForTesting": True,
+             "datareporting.policy.dataSubmissionEnabled": False, "toolkit.telemetry.enabled": False,
+             "browser.aboutwelcome.enabled": False, "browser.startup.page": 0}
+
+    def __init__(self):
+        from websockets.sync.client import connect  # noqa: PLC0415 - only under `uv run --script` (D-067)
+        self.ws = None
+        self.profile = Path(tempfile.mkdtemp(prefix="bk-firefox-"))
+        (self.profile / "user.js").write_text("".join(f'user_pref("{k}", {json.dumps(v)});\n' for k, v in self.PREFS.items()))
+        self.proc = subprocess.Popen([FIREFOX, "--headless", "--no-remote", "--profile", str(self.profile),
+                                      "--remote-debugging-port", "0"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True)
+        url = self._listening()
+        self.ws = connect(url.rstrip("/") + "/session", max_size=None, open_timeout=30)
+        self.n = 0
+        caps = self.send("session.new", {"capabilities": {}})["capabilities"]
+        self.version = f"firefox {caps.get('browserVersion', '?')}"
+        self.send("script.addPreloadScript", {"functionDeclaration": EARLY_JS})
+
+    def _listening(self):
+        """The ws address firefox prints to stderr; stop the process group and raise if it never comes."""
+        found = []
+
+        def read():
+            for line in self.proc.stderr:
+                m = re.search(r"WebDriver BiDi listening on (ws://\S+)", line)
+                if m and not found:
+                    found.append(m.group(1))
+        threading.Thread(target=read, daemon=True).start()
+        t0 = time.monotonic()
+        while not found and time.monotonic() - t0 < 60 and self.proc.poll() is None:
+            time.sleep(0.05)
+        if not found:
+            self._kill()
+            raise RuntimeError("browserbench: firefox printed no BiDi address within 60 s")
+        return found[0]
+
+    def send(self, method, params):
+        self.n += 1
+        self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
+        while True:
+            msg = json.loads(self.ws.recv(timeout=130))
+            if msg.get("id") == self.n:
+                if msg.get("type") == "error":
+                    raise RuntimeError(f"bidi {method}: {msg.get('error')}: {msg.get('message')}")
+                return msg["result"]
+
+    def run(self, url, collect, timeout_s):
+        uc = self.send("browser.createUserContext", {})["userContext"]  # its own cookies, storage and cache
+        try:
+            return self._run_in(uc, url, collect)
+        finally:
+            self.send("browser.removeUserContext", {"userContext": uc})
+
+    def _run_in(self, uc, url, collect):
+        ctx = self.send("browsingContext.create", {"type": "tab", "userContext": uc})["context"]
+        try:
+            t0 = time.monotonic()
+            self.send("browsingContext.navigate", {"context": ctx, "url": url, "wait": "complete"})
+            wall = (time.monotonic() - t0) * 1000  # to the load event, as Chromium's; never the collector's mark wait
+            # `collect` already returns a JSON string (collect_js); wrapping it in JSON.stringify again made `got` a str
+            r = self.send("script.callFunction", {"functionDeclaration": collect, "target": {"context": ctx},
+                                                  "awaitPromise": True})
+            if r.get("type") != "success":
+                raise RuntimeError(f"browserbench: collector failed: {r}")
+            return json.loads(r["result"]["value"]), wall
+        finally:
+            self.send("browsingContext.close", {"context": ctx})
+
+    def _kill(self):
+        """The process group this driver started (start_new_session), by its recorded pid; never by name (D-002)."""
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(self.proc.pid, sig)
+                self.proc.wait(timeout=20)
+                return
+            except ProcessLookupError:
+                return
+            except subprocess.TimeoutExpired:
+                continue
+
+    def close(self):
+        if getattr(self, "ws", None) is not None:
+            try:
+                self.send("browser.close", {})
+            except Exception:  # noqa: BLE001 - the process group is stopped next anyway
+                pass
+        self._kill()
+        shutil.rmtree(self.profile, ignore_errors=True)
+
+
+DRIVERS = {"chromium": Chromium, "firefox": Firefox}
+
+
+def _pages(specs):
+    out = []
+    for spec in specs:
+        label, _, url = spec.partition("=")
+        if not label or not url:
+            raise SystemExit(f"browserbench: --page {spec!r}: want LABEL=URL")
+        out.append((label, url))
+    return out
+
+
+def _url_pairs(urls):
+    """[(form, "<redacted>")] for each URL, and its path on its own (a driver's error names the URL)."""
+    return [(s, "<redacted>") for url in urls for s in (url, urlsplit(url).path) if s and s != "/"]
+
+
+def _redacted(text, urls):
+    return clean.paths(text, _url_pairs(urls))
+
+
+def _hooks(specs, labels):
+    """`--before-run LABEL=CMD` -> {label: CMD}: one command per page, on a page `--page` names."""
+    out = {}
+    for spec in specs:
+        label, _, cmd = spec.partition("=")
+        if not label or not cmd.strip():
+            raise SystemExit(f"browserbench: --before-run {spec!r}: want LABEL=CMD")
+        if label not in labels:
+            raise SystemExit(f"browserbench: --before-run {spec!r}: no --page is labelled {label!r}")
+        if label in out:
+            raise SystemExit(f"browserbench: --before-run {label!r} given twice")
+        out[label] = cmd
+    return out
+
+
+def _before(cmd, log, private=()):
+    """Run one --before-run command, its output appended to `log`. -> "" or why that run is invalid. Its output goes
+    to a file, never a pipe: a server it starts in the background would hold a pipe open until the timeout."""
+    with open(log, "ab") as fh:
+        try:
+            rc = subprocess.run(["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+                                timeout=HOOK_S).returncode
+        except subprocess.TimeoutExpired:
+            return f"--before-run did not end within {HOOK_S} s"
+        finally:
+            clean.file(log, _url_pairs(private) + clean.pairs())
+    return f"--before-run exited {rc}" if rc else ""
+
+
+def _marks(specs, labels):
+    """`--mark NAME` (every page) or `NAME@LABEL,LABEL` (only those pages) -> {label: [names]} in the asked order."""
+    out = {label: [] for label in labels}
+    for spec in specs:
+        name, at, only = spec.partition("@")
+        on = [x for x in only.split(",") if x] if at else list(labels)
+        if not name or (at and not on):
+            raise SystemExit(f"browserbench: --mark {spec!r}: want NAME or NAME@LABEL[,LABEL]")
+        for label in on:
+            if label not in out:
+                raise SystemExit(f"browserbench: --mark {spec!r}: no --page is labelled {label!r}")
+            out[label].append(name)
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="browserbench", description=__doc__.splitlines()[0])
+    ap.add_argument("--page", action="append", required=True, metavar="LABEL=URL", help="a page to time; repeatable")
+    ap.add_argument("--mark", action="append", default=[], metavar="NAME[@LABEL,...]",
+                    help="a performance.mark to read, on every page or only the labelled ones; repeatable")
+    ap.add_argument("--before-run", action="append", default=[], metavar="LABEL=CMD",
+                    help="a shell command run before each run of that page in each engine, untimed (a cold page); "
+                         "one per page")
+    ap.add_argument("--engines", default=",".join(ENGINES), help="comma list (default both)")
+    ap.add_argument("--runs", type=int, default=20)
+    ap.add_argument("--timeout", type=float, default=20.0, help="seconds per navigation + collect")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--project", default="browserbench")
+    ap.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent),
+                    help="the repo whose state the manifest records (the consumer's)")
+    ap.add_argument("--no-monitor", action="store_true", help="skip the in-run foreign-core monitor")
+    ap.add_argument("--redact-page", action="append", default=[], metavar="LABEL",
+                    help="keep that page's URL out of the manifest and the notes (a private record's path); repeatable")
+    a = ap.parse_args(argv)
+    kit = Path(__file__).resolve().parent.parent
+    if subprocess.run([sys.executable, "-I", str(kit / "tools" / "marker.py")]).returncode != 0:
+        raise SystemExit("browserbench: the box is busy (tools/marker.py): no browser starts")
+    pages = _pages(a.page)
+    engines = [e for e in a.engines.split(",") if e]
+    for e in engines:
+        if e not in DRIVERS:
+            raise SystemExit(f"browserbench: unknown engine {e!r} (want {', '.join(ENGINES)})")
+    marks = _marks(a.mark, [label for label, _ in pages])
+    for label in a.redact_page:
+        if label not in dict(pages):
+            raise SystemExit(f"browserbench: --redact-page {label!r}: no --page is labelled {label!r}")
+    private = [url for label, url in pages if label in a.redact_page]
+    hooks = _hooks(a.before_run, [label for label, _ in pages])
+    collect = {label: collect_js(marks[label], int(a.timeout * 1000)) for label, _ in pages}
+    out = Path(a.out).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    head = {"date": time.strftime("%Y-%m-%d"), "pages": ",".join(label for label, _ in pages),
+            "marks": ",".join(a.mark), "runs": a.runs, "engines": ",".join(engines)}
+    if hooks:
+        head["before_run"] = ",".join(hooks)
+    hook_log = out.with_name(out.name + ".before-run.log")
+    mon = None if a.no_monitor else disturb.Monitor()
+    if mon:
+        head["monitor"] = mon.describe()
+    drivers, versions = {}, {}
+    m_start = manifest.capture("start")
+    w = results.Writer(out, head)
+    try:
+        with marker.hold("timed", a.project,
+                         f"browserbench {len(pages)} pages x {len(engines)} engines x {a.runs} runs"):
+            if mon:
+                mon.start()
+            for name in engines:
+                drivers[name] = DRIVERS[name]()
+                versions[name] = drivers[name].version
+                print(f"browserbench: {versions[name]}")
+            for r in range(1, a.runs + 1):
+                for name in engines:
+                    d = drivers[name]
+                    for label, url in pages:
+                        hook_fail = _before(hooks[label], hook_log, private) if label in hooks else ""
+                        before = mon.mark() if mon else None
+                        got, wall, fail = {}, 0.0, hook_fail
+                        if not hook_fail:
+                            try:
+                                got, wall = d.run(url, collect[label], a.timeout)
+                                if not isinstance(got, dict):
+                                    raise RuntimeError(f"collector returned {type(got).__name__}, not an object")
+                            except Exception as e:  # noqa: BLE001 - one failed nav is one invalid run, not the batch
+                                got, wall, fail = {}, 0.0, _redacted(f"{e.__class__.__name__}: {e}", private)[:200]
+                        foreign = mon.window(before, mon.mark()) if mon else {}
+                        for metric, unit, value, valid, note in rows(name, got, marks[label], wall):
+                            ok = valid and not fail
+                            w.row(contender=name, version=versions[name], condition=label, metric=metric, unit=unit,
+                                  run=r, value=value if ok else "", valid="yes" if ok else "no", note=fail or note)
+                        for metric, val in foreign.items():
+                            w.row(contender=name, version=versions[name], condition=label, metric=metric, unit="cores",
+                                  run=r, value=val, valid="yes", note="")
+    finally:
+        for d in drivers.values():
+            try:
+                d.close()
+            except Exception:  # noqa: BLE001 - shutting down; one engine's failure must not hide another's
+                pass
+        if mon:
+            mon.stop()
+        w.close()
+        static, pk = manifest.static(a.project, a.repo, contenders=versions,
+                                     extra={"pages": {label: "<redacted>" if label in a.redact_page else url
+                                                      for label, url in pages},
+                                            "marks": marks,
+                                            "before_run": {k: _redacted(v, private) for k, v in hooks.items()}})
+        manifest.write(out, static, pk, m_start, manifest.capture("end"))
+    print(f"browserbench: {a.runs} runs x {len(engines)} engines x {len(pages)} pages -> {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

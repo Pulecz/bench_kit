@@ -1,0 +1,451 @@
+[?2026$p[?2027$p[>4m[=0;1u[?1049h[?25l[?5W[?2004h[>4;2m[=1;1u[?u[H[2J[7m[x] a01-ex                                       0.12.0-1                         [m
+[x] a02-exam[37X[2;50H0.6-1
+[x] a03-example[34X[3;50H2.4-1
+[x] a04-e[40X[4;50H5.0.1-1
+[x] a05-exampl[35X[5;50H0.18.0-1
+[x] a06-examplex[33X[6;50H1:18.0.0-1
+[x] a07-example-p[32X[7;50H1:18.0.0-1
+[x] a08-example-package-n[24X[8;50H1.0.1-1
+[x] a09-example-p[32X[9;50H1:0.18.0.2495.g00000000-1
+[x] a10-example-package[26X[10;50H1:0.14.0.2295.g00000000-1
+[x] a11-example-pack[29X[11;50H6.0.2-1
+[x] a12x[41X[12;50H20.14.1-4
+[x] a13-exampl[35X[13;50H20.13.0-1
+[x] a14-exam[37X[14;50H21.0.0_dev12.r3267.000000000-1
+[x] a15-example-package[26X[15;50H3-3
+[x] a16-exampl[35X[16;50H0.11.r0.g0000000-1
+[x] a17-example-package-n[24X[17;50Hr18.0000000-1
+[x] a18-example-packa[28X[18;50H0.1.dev40+g0000000-1
+[x] a19-example-pac[30X[19;50H1.4.36.r4.g0000000-1
+[x] a20-exam[37X[20;50H0.1.0.r605.0000000-2
+[x] a21-example-package-na[23X[21;50H3.19.8-2
+[x] a22-example-pack[29X[22;50Hr18b-1
+[x] a23-example[34X[23;50H26.1.1-2
+[x] a24-exa[38X[24;50H5.2-1
+[x] a25-example[34X[25;50Hr815.0000000-1
+[x] a26-example-pac[30X[26;50H1.6.1-1
+[x] a27-example-pac[30X[27;50H2.3.11-1
+[x] a28-example-package-nam[22X[28;50H461.0000000-1
+[x] a29-example-package-name-forx[16X[29;50H420.0000000-1
+S4 plan | 974 packages | 974 checked | 0 blocked | at a01-ex[H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+S4 run | no run[K[H[7mnfo-viewer               running          0m00s    -> Downloading nfo-viewer-0.4.2.tar.gz...[m
+filbox[19X[2;26Hrunning          0m00s
+libabcd[18X[3;26Hrunning          0m00s
+pixbox[19X[4;26Hrunning          0m00s    Cloning into bare repository '/home/user//playground/claude/
+logdaemon[16X[5;26Hrunning          0m00s
+s4-skip-example          skip:pixbox      0m00s
+termbox[18X[7;26Hrunning          0m00s    -> Downloading termbox-v16.16.tar.zst...
+vkfilter[17X[8;26Hrunning          0m00s    -> Downloading vkFilter-0.3.2.10.tar.gz...
+wltool[19X[9;26Hrunning          0m00s
+sync: running 8 (1 of 9 done): nfo-viewer 0m00s (-> Downloading nfo-viewer-0.4.2.tar.gz...), filbox 0m00s, libabcd 0m00s
+==> Making package: nfo-viewer 0.4.2-1 (Tue Dec  1 18:19:04 2026)
+==> Checking runtime dependencies...
+==> Checking buildtime dependencies...
+==> Retrieving sources...
+  -> Downloading nfo-viewer-0.4.2.tar.gz...[30;10H1 of 9 done | selected nfo-viewer[1;52H[7m0      0   0      0   0      0      0      0                [m[2;52H0      0   0      0   0      0      0      0[3;52H0      0   0      0   0      0      0      0[5;52H0      0   0      0   0      0      0      0[7;52H0      0   0      0   0      0      0      0[8;52HStarting build()...[K[9;52HStarting build()...[10;50H0      0   0      0   0      0      0      0[16X[10;110H), filbox 0[6B  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current[17;34HDload  Upload  Total   Spent   Left   Speed
+
+  0      0   0      0   0      0      0      0[30X[19;77H0
+  0      0   0      0   0      0      0      0[30X[20;77H0
+  0      0   0      0   0      0      0      0[30X[21;77H0
+
+  0      0   0      0   0      0      0      0[30X[23;77H0[Hnfo-viewer[15X[1;26Hrunning          0m00s    0      0   0      0   0      0      0      0[K
+[7mfilbox                   running          0m00s    0      0   0      0   0      0      0      0                [m[11;21Hfilbox 5.0.0-[4P[15;18Hfilbox-v5.0.0.[3P[5B[K
+[K
+
+[K[30;33Hfilbox[K[1;46H1s    nfo-viewer-0.4.2.tar.gz ... Passed[K[2;46H[7m1s    -- Performing Test HAVE_STDATOMIC[m[K[3;46H1s    -- Performing Test HAVE_STDATOMIC[K[4;46H1s
+1s
+
+1s    + exec meson setup --prefix /usr --libexecdir lib --sbindir[8;46H1s    Generating targets:   0%|          | 0/3 eta ?[9;46H1s    [25/26] Linking static target protocol/libclient_protos.a[10;46H1s (nfo-viewer-0.4.2.tar.gz ... Passed), filbox 0m01s (-- Performing Test H
+This warning is for project developers.  Use -Wno-author to suppress it.
+[K
+-- The C compiler identification is GNU 16.2.1
+-- The CXX compiler identification is GNU 16.2.1
+-- Detecting C compiler ABI info[K
+-- Detecting C compiler ABI info - done[K
+-- Check for working C compiler: /usr/bin/cc - skipped[K
+-- Detecting C compile features
+-- Detecting C compile features - done[K
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Performing Test HAVE_STDATOMIC[H[7mnfo-viewer               running          0m01s    nfo-viewer-0.4.2.tar.gz ... Passed[m
+filbox[19X[2;26Hrunning          0m01s    -- Performing Test HAVE_STDATOMIC[9B==> Retrieving sources...[K
+  -> Downloading nfo-viewer-0.4.2.tar.gz...
+  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current[14;33H[1K Dload  Upload  Total   Spent   Left   Speed
+[K
+  0      0   0      0   0      0      0      0[30X[16;77H0
+  0      0   0      0   0      0      0      0[30X[17;77H0
+  0      0   0      0   0      0      0      0[30X[18;77H0
+[K
+  0      0   0      0   0      0      0      0[30X[20;77H0
+100 467.3k   0 467.3k   0      0 446.9k      0           00:01[14X[21;77H0
+100 467.3k   0 467.3k   0      0 446.9k      0           00:01[14X[22;77H0
+100 467.3k   0 467.3k   0      0 446.9k      0           00:01[14X[23;77H0
+==> Validating source files with sha256sums...
+    nfo-viewer-0.4.2.tar.gz ... Passed[K
+==> Extracting sources...[K
+  -> Extracting nfo-viewer-0.4.2.tar.gz with bsdtar
+==> Starting build()...[K[30;33Hnfo-viewer[11;29r[29;1H[7S[1;30r[1;52H[7m-- Performing Test CMAKE_HAVE_LIBC_PTHREAD[m[2;55HBuild files have been written to: /home/user//playground/[3;52H[4/18] Building CXX object CMakeFiles/abcd.dir/abcd_autogen/[5;52HStarting build()...[K[8;52H../src/shader/deband.frag.glsl[K[9;52HEntering fakeroot environment...[K[10;50H-- Performing Test CMAKE_HAVE_LIBC_PTHREAD), filbox 0m01s (-- Build fil[22d-- The CXX compiler identification is GNU 16.2.1
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD[Hnfo-viewer[15X[1;26Hrunning          0m01s    -- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+[7mfilbox                   running          0m01s    -- Build files have been written to: /home/user//playground/[m[9B-- Detecting C compile features - done[K
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done[K
+-- Check for working CXX compiler: /usr/bin/c++ - skipped[K
+-- Detecting CXX compile features[K
+-- Detecting CXX compile features - done[K
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD[K
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE[K
+-- Performing Test HAVE_STDATOMIC[K
+-- Performing Test HAVE_STDATOMIC - Success
+[4GFound WrapAtomic: TRUE[K
+[4GFound OpenGL: /usr/lib/libOpenGL.so
+[4GFound WrapOpenGL: TRUE[K
+[4GFound WrapVulkanHeaders: /usr/include[K
+[4GConfiguring done (0.6s)[K
+[4GGenerating done (0.0s)[K
+[4GBuild files have been written to: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/filbox/sr[30;33Hfilbox[K[11;29r[29;1H[2S[1;30r[1;46H2s    -- Found WrapAtomic: TRUE[K[2;46H[7m2s    [2/17] Automatic RCC for icons.qrc[m[K[3;46H2s
+2s
+2s
+
+2s
+2s
+2s
+2s (-- Found WrapAtomic: TRUE), filbox 0m02s ([2/17] Automatic RCC for icon[27d[1/17] Automatic MOC and UIC for target filbox
+[2/17] Automatic RCC for icons.qrc[11;28r[11;1H[8T[1;30r[H[7mnfo-viewer               running          0m02s    -- Found WrapAtomic: TRUE[m
+filbox[19X[2;26Hrunning          0m02s    [2/17] Automatic RCC for icons.qrc[9B100 467.3k   0 467.3k   0      0 446.9k      0           00:01[14X[11;77H0
+==> Validating source files with sha256sums...
+[5Gnfo-viewer-0.4.2.tar.gz ... Passed
+==> Extracting sources...
+  -> Extracting nfo-viewer-0.4.2.tar.gz with bsdtar
+==> Starting build()...
+-- The CXX compiler identification is GNU 16.2.1
+-- Detecting CXX compiler ABI info[30;33Hnfo-viewer[11;29r[29;1H[7S[1;30r[1;52H[7mninja: Entering directory `build'[m[2;53H3/17] Building CXX object CMakeFiles/filbox.dir/filbox_auto[8;52H[19/57] Linking static target src/libkeyboard_input_x11.a[10;50Hninja: Entering directory `build'), filbox 0m02s ([3/17] Building CXX o[22d-- Found OpenGL: /usr/lib/libOpenGL.so
+-- Found WrapOpenGL: TRUE
+-- Found WrapVulkanHeaders: /usr/include
+-- Configuring done (1.3s)
+-- Generating done (0.1s)
+-- Build files have been written to: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewe
+ninja: Entering directory `build'[11;27r[27;1H[2S[1;30r[Hnfo-viewer[15X[1;26Hrunning          0m02s    ninja: Entering directory `build'
+[7mfilbox                   running          0m02s    [3/17] Building CXX object CMakeFiles/filbox.dir/filbox_auto[m[23;22H0.6s
+0s[25;112Hfilbox/sr
+[1/17] Automatic MOC and UIC for target filbox
+[2/17] Automatic RCC for icons.qrc
+[3/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/EWIEGA46WW/qrc_icons.cpp.o[30;33Hfilbox[K[1;46H3s
+[7m3s[m
+3s
+3s
+3s
+
+3s
+3s    [29/57] Compiling C++ object src/libvkfilter.so.p/memory.cpp[9;46H3s
+3s (ninja: Entering directory `build'), filbox 0m03[11;28r[11;1H[2T[1;30r[H[7mnfo-viewer               running          0m03s    ninja: Entering directory `build'[m
+filbox[19X[2;26Hrunning          0m03s    [3/17] Building CXX object CMakeFiles/filbox.dir/filbox_auto[9B-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done[25;22H1.3s
+1s[27;112Hnfo-viewe
+ninja: Entering directory `build'[K
+
+nfo-viewer[11;29r[29;1H
+[1;30r[1;52H[7m[1/7] Automatic MOC for target nfo-viewer[m[8;53H38/57] Compiling C++ object src/libvkfilter.so.p/command_bu[10;50H[1/7] Automatic MOC for target nfo-viewer), filbox 0m03s ([3/17] Buildi[28d[1/7] Automatic MOC for target nfo-viewer[11;26r[26;1H
+[1;30r[Hnfo-viewer[15X[1;26Hrunning          0m03s    [1/7] Automatic MOC for target nfo-viewer
+[7mfilbox                   running          0m03s    [3/17] Building CXX object CMakeFiles/filbox.dir/filbox_auto[m[23;22H0.6s
+0s[25;112Hfilbox/sr
+[1/17] Automatic MOC and UIC for target filbox
+[2/17] Automatic RCC for icons.qrc
+[3/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/EWIEGA46WW/qrc_icons.cpp.o[30;33Hfilbox[K[1;46H4s
+[7m4s[m
+4s    [5/18] Building CXX object CMakeFiles/abcd.dir/abcd/memoryin[4;46H4s
+4s
+
+4s
+4s    [45/57] Compiling C++ object src/libvkfilter.so.p/util.cpp.o[9;46H4s
+4s ([1/7] Automatic MOC for target nfo-viewer), filbox 0m04[11;26r[11;1HM[1;30r[H[7mnfo-viewer               running          0m04s    [1/7] Automatic MOC for target nfo-viewer[m
+filbox[19X[2;26Hrunning          0m04s    [3/17] Building CXX object CMakeFiles/filbox.dir/filbox_auto[9B-- Detecting CXX compiler ABI info - done[24;22H1.3s
+1s[26;112Hnfo-viewe
+ninja: Entering directory `build'[K
+[1/7] Automatic MOC for target nfo-viewer[K[30;33Hnfo-viewer[3;53H12/18] Building CXX object CMakeFiles/abcd.dir/abcd/systemi[5;52HWriting build.ninja:   0%|          | 0/95 eta ?[8;53H50/57] Compiling C++ object src/libvkfilter.so.p/shader.cpp[9;52H[0/1] Installing files[K[11;26r[26;1H
+[1;30r[Hnfo-viewer[15X[1;26Hrunning          0m04s    [1/7] Automatic MOC for target nfo-viewer
+[7mfilbox                   running          0m04s    [3/17] Building CXX object CMakeFiles/filbox.dir/filbox_auto[m[23;22H0.6s
+0s[25;112Hfilbox/sr
+[1/17] Automatic MOC and UIC for target filbox
+[2/17] Automatic RCC for icons.qrc
+[3/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/EWIEGA46WW/qrc_icons.cpp.o[30;33Hfilbox[K[11;29r[29;1H[2S[1;30r[1;46H5s    [2/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/qcod[2;46H[7m5s    [5/17] Building CXX object CMakeFiles/filbox.dir/src/main.cp[m[3;46H5s
+5s
+5s    [49/67] Compiling C object liblogdaemon.a.p/events-arch-x86_[7;46H5s
+5s    [55/57] Compiling C++ object src/libvkfilter.so.p/reshade_un[9;46H5s    -> Purging unreproducible ruby files...[10;46H5s ([2/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/qcod), filbox 0[27d[4/17] Building CXX object CMakeFiles/filbox.dir/src/dirtree.cpp.o
+[5/17] Building CXX object CMakeFiles/filbox.dir/src/main.cpp.o[11;27r[11;1H[2T[1;30r[H[7mnfo-viewer               running          0m05s    [2/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/qcod[m
+filbox[19X[2;26Hrunning          0m05s    [5/17] Building CXX object CMakeFiles/filbox.dir/src/main.cp[9B-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features[23;22H1.3s
+1s[25;112Hnfo-viewe
+ninja: Entering directory `build'[K
+[1/7] Automatic MOC for target nfo-viewer
+[2/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/qcodepage437codec.cpp.o[30;33Hnfo-viewer[2;53H9/17] Building CXX object CMakeFiles/filbox.dir/src/context[5;53H64/67] Linking static target liblogdaemon.a[K[8;54H6/57] Compiling C++ object src/libvkfilter.so.p/effect_res[9;55HGenerating .BUILDINFO file...[K[11;25r[25;1H[6S[1;30r[Hnfo-viewer[15X[1;26Hrunning          0m05s    [2/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/qcod
+[7mfilbox                   running          0m05s    [9/17] Building CXX object CMakeFiles/filbox.dir/src/context[m[17;22H0.6s
+0s[19;112Hfilbox/sr
+[1/17] Automatic MOC and UIC for target filbox
+[2/17] Automatic RCC for icons.qrc
+[3/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/EWIEGA46WW/qrc_icons.cpp.o
+[4/17] Building CXX object CMakeFiles/filbox.dir/src/dirtree.cpp.o
+[5/17] Building CXX object CMakeFiles/filbox.dir/src/main.cpp.o
+[6/17] Building CXX object CMakeFiles/filbox.dir/src/settings.cpp.o
+[7/17] Building CXX object CMakeFiles/filbox.dir/src/trashmodel.cpp.o
+[8/17] Building CXX object CMakeFiles/filbox.dir/src/trashview.cpp.o
+[9/17] Building CXX object CMakeFiles/filbox.dir/src/contextmenu.cpp.o[K[30;33Hfilbox[K[11;29r[29;1H[7S[1;30r[1;46H6s    [4/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/nfo-[2;46H[7m6s    [12/17] Building CXX object CMakeFiles/filbox.dir/filbox_au[m[3;46H6s
+6s
+6s    [65/67] Generating util/log-mc-ctl-man with a custom command[7;46H6s
+6s
+6s
+6s ([4/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/nfo-[22d[10/17] Building CXX object CMakeFiles/filbox.dir/src/filedialog.cpp.o
+[11/17] Building CXX object CMakeFiles/filbox.dir/src/filesystemmodel.cpp.o
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/filbox/src/filbox-v5.0.0/src/filesystemmodel.c
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/filbox/src/filbox-v5.0.0/src/filesystemmodel.c
+  346 |[33X[26;41Hsymlink( source.toLocal8Bit().constData(), rootDirectory().filePath( CPrime::Fil
+[7G|[33X[27;41H~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+[12/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/mocs_compilation.cpp.o[H[7mnfo-viewer               running          0m06s    [4/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/nfo-[m
+filbox[19X[2;26Hrunning          0m06s    [12/17] Building CXX object CMakeFiles/filbox.dir/filbox_aut[11;4HDetecting CXX compile features - done
+[4GPerforming Test CMAKE_HAVE_LIBC_PTHREAD[K
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE[K
+-- Performing Test HAVE_STDATOMIC[K
+-- Performing Test HAVE_STDATOMIC - Success[K
+-- Found WrapAtomic: TRUE[K
+-- Found OpenGL: /usr/lib/libOpenGL.so[K
+-- Found WrapOpenGL: TRUE[K
+-- Found WrapVulkanHeaders: /usr/include[K
+-- Configuring done (1.3s)[K
+-- Generating done (0.1s)[K
+-- Build files have been written to: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewe
+ninja: Entering directory `build'[K
+[1/7] Automatic MOC for target nfo-viewer[K
+[2/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/qcodepage437codec.cpp.o[K
+[3/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/AboutDialog.cpp.o[K
+[4/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/nfo-viewer.cpp.o[K[30;33Hnfo-viewer[11;29r[29;1H
+[1;30r[1;53H[7m5/7] Building CXX object CMakeFiles/nfo-viewer.dir/nfo-view[m[2;54H4/17] Building CXX object CMakeFiles/filbox.dir/src/proper[3;54H4/18] Building CXX object CMakeFiles/abcd.dir/abcd/moc_sto[10;51H5/7] Building CXX object CMakeFiles/nfo-viewer.dir/nfo-view[28d[5/7] Building CXX object CMakeFiles/nfo-viewer.dir/nfo-viewer_autogen/mocs_compilation.cpp.o[Hnfo-viewer[15X[1;26Hrunning          0m06s    [5/7] Building CXX object CMakeFiles/nfo-viewer.dir/nfo-view
+[7mfilbox                   running          0m06s    [14/17] Building CXX object CMakeFiles/filbox.dir/src/proper[m[9B[1/17] Automatic MOC and UIC for target filbox
+[2/17] Automatic RCC for icons.qrc[K
+[3/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/EWIEGA46WW/qrc_icons.cpp.o
+[4/17] Building CXX object CMakeFiles/filbox.dir/src/dirtree.cpp.o
+[5/17] Building CXX object CMakeFiles/filbox.dir/src/main.cpp.o
+[6/17] Building CXX object CMakeFiles/filbox.dir/src/settings.cpp.o
+[7/17] Building CXX object CMakeFiles/filbox.dir/src/trashmodel.cpp.o
+[8/17] Building CXX object CMakeFiles/filbox.dir/src/trashview.cpp.o
+[9/17] Building CXX object CMakeFiles/filbox.dir/src/contextmenu.cpp.o
+[10/17] Building CXX object CMakeFiles/filbox.dir/src/filedialog.cpp.o
+[11/17] Building CXX object CMakeFiles/filbox.dir/src/filesystemmodel.cpp.o
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/filbox/src/filbox-v5.0.0/src/filesystemmodel.c
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/filbox/src/filbox-v5.0.0/src/filesystemmodel.c
+  346 |[33X[24;41Hsymlink( source.toLocal8Bit().constData(), rootDirectory().filePath( CPrime::Fil
+[6G[1K |[33X[25;41H~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+[12/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/mocs_compilation.cpp.o
+[13/17] Building CXX object CMakeFiles/filbox.dir/src/filesystemview.cpp.o
+[14/17] Building CXX object CMakeFiles/filbox.dir/src/propertiesw.cpp.o[K[30;33Hfilbox[K[11;29r[29;1H
+[1;30r[1;46H7s
+[7m7s    [15/17] Building CXX object CMakeFiles/filbox.dir/src/fold[m[3;46H7s    [16/18] Building CXX object CMakeFiles/abcd.dir/abcd/moc_pow[4;46H7s
+7s    [66/67] Linking target logdaemon[K[7;46H7s
+7s
+7s
+7[28d[15/17] Building CXX object CMakeFiles/filbox.dir/src/folderview.cpp.o[H[7mnfo-viewer               running          0m07s    [5/7] Building CXX object CMakeFiles/nfo-viewer.dir/nfo-view[m
+filbox[19X[2;26Hrunning          0m07s    [15/17] Building CXX object CMakeFiles/filbox.dir/src/folder[9B-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success[K
+-- Found Threads: TRUE[K
+-- Performing Test HAVE_STDATOMIC[K
+-- Performing Test HAVE_STDATOMIC - Success[K
+-- Found WrapAtomic: TRUE[K
+-- Found OpenGL: /usr/lib/libOpenGL.so[K
+-- Found WrapOpenGL: TRUE[K
+-- Found WrapVulkanHeaders: /usr/include[K
+-- Configuring done (1.3s)[K
+-- Generating done (0.1s)[K
+-- Build files have been written to: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewe
+ninja: Entering directory `build'[K
+[1/7] Automatic MOC for target nfo-viewer[K
+[2/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/qcodepage437codec.cpp.o[K
+[3/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/AboutDialog.[P
+[4/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/nfo-viewer.cpp.o
+[5/7] Building CXX object CMakeFiles/nfo-viewer.dir/nfo-viewer_autogen/mocs_compilation.cpp.o[30;33Hnfo-viewer[11;29r[29;1H[10S[1;30r[1;52H[7m|                                ^~~~[m[K[9;26Hok[15X[9;43H0m07s    Finished making: wltool 0.2.2-2 (Tue Dec  1 18:19:11 2026)[10;15H7 (2 of 9 done): nfo-viewer 0m07s (|[32X[10;83H^~~~), filbox 0m07s ([15/17] Building[K[9B[6/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/BPNVMainWindow.cpp.o
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/src/nfo-viewer-0.4.2/src/BPNVMainWi
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/src/nfo-viewer-0.4.2/src/BPNVMainWi
+   75 |   nfofile.open(QIODevice::ReadOnly | QIODevice::Text);
+[7G|   ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /usr/include/qt6/QtCore/QFile:1,[25;18Hfrom /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/src/nfo-viewe
+/usr/include/qt6/QtCore/qfile.h:271:32: note: declared here
+  271 |     QFILE_MAYBE_NODISCARD bool open(OpenMode flags) override;
+[7G|[32X[28;40H^~~~[30;10H2 [Hnfo-viewer[15X[1;26Hrunning          0m07s    |[32X[1;85H^~~~
+[7mfilbox                   running          0m07s    [15/17] Building CXX object CMakeFiles/filbox.dir/src/folder[m[9B[2/17] Automatic RCC for icons.qrc
+[3/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/EWIEGA46WW/qrc_icons.cpp.o[K
+[4/17] Building CXX object CMakeFiles/filbox.dir/src/dirtree.cpp.o
+[5/17] Building CXX object CMakeFiles/filbox.dir/src/main.cpp.o
+[6/17] Building CXX object CMakeFiles/filbox.dir/src/settings.cpp.o[K
+[7/17] Building CXX object CMakeFiles/filbox.dir/src/trashmodel.[4P
+[8/17] Building CXX object CMakeFiles/filbox.dir/src/trashv[4P
+[9/17] Building CXX object CMakeFiles/filbox.dir/src/contextmenu.cpp.o[K
+[10/17] Building CXX object CMakeFiles/filbox.dir/src/filedialog.cpp.o[K
+[11/17] Building CXX object CMakeFiles/filbox.dir/src/filesystemmodel.cpp.o[K
+filbox/src/filbox-v5.0.0/src/filesystemmodel.c
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/filbox/src/filbox-v5.0.0/src/filesystemmodel.c
+  346 |[33X[23;41Hsymlink( source.toLocal8Bit().constData(), rootDirectory().filePath( CPrime::Fil
+[6G[1K |[33X[24;41H~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+[12/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/mocs_compilation.cpp.o[K
+[13/17] Building CXX object CMakeFiles/filbox.dir/src/filesystemview.cpp.o
+[14/17] Building CXX object CMakeFiles/filbox.dir/src/propertiesw.cpp.o
+[15/17] Building CXX object CMakeFiles/filbox.dir/src/folderview.cpp.o[30;33Hfilbox[K[1;46H8s
+[7m8s[m
+8s    Entering fakeroot environment...[K[4;46H8s
+8s    Entering fakeroot environment...[7;46H8s    [3/259] Generating subprojects/vte/src/app/resources-gtk3.cc[8;46H8s    Entering fakeroot environment...[K[10;46H8s (|[32X[10;83H^~~~), filbox 0m08[H[7mnfo-viewer               running          0m08s    |                                ^~~~[m
+filbox[19X[2;26Hrunning          0m08s    [15/17] Building CXX object CMakeFiles/filbox.dir/src/folder[9B-- Generating done (0.1s)[K
+-- Build files have been written to: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewe
+ninja: Entering directory `build'[K
+[1/7] Automatic MOC for target nfo-viewer[K
+[2/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/qcodepage437codec.cpp.o
+[3/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/AboutDialog.cpp.o
+[4/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/nfo-viewer.cpp.o
+[5/7] Building CXX object CMakeFiles/nfo-viewer.dir/nfo-viewer_autogen/mocs_compilation.cpp.o
+[6/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/BPNVMainWindow.cpp.o
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/src/nfo-viewer-0.4.2/src/BPNVMainWi[21;75Hnfo-viewer/src/nfo-viewer-0.4.2/src/BPNVMainWi
+   75 |   nfofile.open(QIODevice::ReadOnly | QIODevice::Text);[K
+      |   ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~[K
+In file included from /usr/include/qt6/QtCore/QFile:1,[K[25;17H[1K from /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/src/nfo-viewe
+/usr/include/qt6/QtCore/qfile.h:271:32: note: declared here[K
+  271 |     QFILE_MAYBE_NODISCARD bool open(OpenMode flags) override;[K
+[6G[1K |[32X[28;40H^~~~[K[30;33Hnfo-viewer[2;54H6/17] Building CXX object CMakeFiles/filbox.dir/src/filbox[7;53H21/259] Compiling C++ object subprojects/vte/src/test-minif[8;52H[0/1] Installing files[K[10;106H6/[Hnfo-viewer[15X[1;26Hrunning          0m08s    |[32X[1;85H^~~~
+[7mfilbox                   running          0m08s    [16/17] Building CXX object CMakeFiles/filbox.dir/src/filbox[m[9B[3/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/EWIEGA46WW/qrc_icons.cpp.o
+[4/17] Building CXX object CMakeFiles/filbox.dir/src/dirtree.cpp.o[K
+[5/17] Building CXX object CMakeFiles/filbox.dir/src/main.cpp.o
+[6/17] Building CXX object CMakeFiles/filbox.dir/src/settings.cpp.o
+[7/17] Building CXX object CMakeFiles/filbox.dir/src/trashmodel.cpp.o[K
+[8/17] Building CXX object CMakeFiles/filbox.dir/src/trashview.cpp.o[K
+[9/17] Building CXX object CMakeFiles/filbox.dir/src/contextmenu.[2P
+[10/17] Building CXX object CMakeFiles/filbox.dir/src/filedialog.cpp.o[K
+[11/17] Building CXX object CMakeFiles/filbox.dir/src/filesystemmodel.[P
+	k/filbox/src/filbox-v5.0.0/src/filesystemmodel.c[21;75Hfilbox/src/filbox-v5.0.0/src/filesystemmodel.c
+  346 |[33X[22;41Hsymlink( source.toLocal8Bit().constData(), rootDirectory().filePath( CPrime::Fil[23;11H[30X[23;41H~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+[12/17] Building CXX object CMakeFiles/filbox.dir/filbox_autogen/mocs_compilation.cpp.o
+[13/17] Building CXX object CMakeFiles/filbox.dir/src/filesystemview.cpp.o[K
+[14/17] Building CXX object CMakeFiles/filbox.dir/src/propertiesw.cpp.o
+[15/17] Building CXX object CMakeFiles/filbox.dir/src/folderview.cpp.o
+[16/17] Building CXX object CMakeFiles/filbox.dir/src/filbox.cpp.o[30;33Hfilbox[K[1;46H9s    Entering fakeroot environment...[K[2;46H[7m9s[m
+9s
+9s
+9s
+
+9s    [39/259] Compiling C++ object subprojects/vte/src/test-color[8;46H9s    -> Purging unwanted files...[10;46H9s (Entering fakeroot environment...), filbox 0m09s ([16/17] Building CXX o[H[7mnfo-viewer               running          0m09s    Entering fakeroot environment...[m
+filbox[19X[2;26Hrunning          0m09s    [16/17] Building CXX object CMakeFiles/filbox.dir/src/filbox[9Bninja: Entering directory `build'[K
+[1/7] Automatic MOC for target nfo-viewer[K
+[2/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/qcodepage437codec.cpp.o
+[3/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/AboutDialog.cpp.o
+[4/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/nfo-viewer.cpp.o
+[5/7] Building CXX object CMakeFiles/nfo-viewer.dir/nfo-viewer_autogen/mocs_compilation.cpp.o
+[6/7] Building CXX object CMakeFiles/nfo-viewer.dir/src/BPNVMainWindow.cpp.o
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/src/nfo-viewer-0.4.2/src/BPNVMainWi
+/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/src/nfo-viewer-0.4.2/src/BPNVMainWi
+   75 |   nfofile.open(QIODevice::ReadOnly | QIODevice::Text);[K
+[6G[1K |   ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~[K
+In file included from /usr/include/qt6/QtCore/QFile:1,[K[23;17H[1K from /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/src/nfo-viewe
+/usr/include/qt6/QtCore/qfile.h:271:32: note: declared here[K
+  271 |     QFILE_MAYBE_NODISCARD bool open(OpenMode flags) override;[K
+[6G[1K |[32X[26;40H^~~~[K
+[7/7] Linking CXX executable nfo-viewer[K
+==> Entering fakeroot environment...[K
+
+[Znfo-viewer[7;53H49
+Generating .BUILDINFO file...[1;45H[7m10s[m
+10s
+10s
+10s
+10s
+
+10s    [54/259] Compiling C++ object subprojects/vte/src/libvte-2.9[8;45H10s
+
+10s (Entering fakeroot environment...), filbox 0m10[5;52Hninja: Jobserver mode detected:  -j28 --jobserver-auth=fifo:[7;53H60/259] Compiling C++ object subprojects/vte/src/test-color[1;46H[7m1s    -> Purging unreproducible ruby files...[m[2;46H1s
+1s    -> Stripping unneeded symbols from binaries and libraries...[4;46H1s
+1s
+
+1s    [72/259] Compiling C++ object subprojects/vte/src/libvte-2.9[8;46H1s
+
+1s (-> Purging unreproducible ruby files...), filbox 0m11s ([16/17] Buildin
+[6G[1K |   ~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /usr/include/qt6/QtCore/QFile:1,[13;17H[1K from /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/src/nfo-viewe
+/usr/include/qt6/QtCore/qfile.h:271:32: note: declared here[K
+  271 |     QFILE_MAYBE_NODISCARD bool open(OpenMode flags) override;[K
+[6G[1K |[32X[16;40H^~~~[K
+[7/7] Linking CXX executable nfo-viewer[K
+==> Entering fakeroot environment...[K
+==> Starting package()...[K
+ninja: Entering directory `build'[K
+[0/1] Install the project...[K
+-- Install configuration: "RelWithDebInfo"[K
+-- Installing: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/pkg/nfo-viewer/usr/s
+-- Installing: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/pkg/nfo-viewer/usr/s
+-- Installing: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/nfo-viewer/pkg/nfo-viewer/usr/b
+==> Tidying install...[K
+  -> Removing libtool files...[K
+  -> Purging unreproducible ruby files...[11;29r[29;1H[8S[1;30r[1;55H[7mGenerating .BUILDINFO file...[m[K[3;55HGenerating .BUILDINFO file...[K[7;53H87/
+
+
+Generating .BUILDINFO file...), filbox 0m11s ([16/17] Building CXX o[21;3H-> Removing static library files...
+  -> Purging unwanted files...
+  -> Stripping unneeded symbols from binaries and libraries...
+  -> Compressing man and info pages...
+==> Checking for packaging issues...
+==> Creating package "nfo-viewer"...
+  -> Generating .PKGINFO file...
+  -> Generating .BUILDINFO file...[1;46H[7m2s[m
+2s    Entering fakeroot environment...[K[3;46H2s
+2s
+2s
+
+2s    [99/259] Linking target subprojects/vte/src/dumpkeys[K[8;26Hok[15X[8;43H0m12s    Finished making: vkfilter 0.3.2.10-1 (Tue Dec  1 18:19:16 20[10;15H6 (3 of 9 done): nfo-viewer 0m12s (-> Generating .BUILDINFO file...), filbox 0m12s (Entering fakeroot envi[30;10H3 [7;53H113/259] Linking target subprojects/vte/src/test-modes[1;46H[7m3s[m
+3s
+3s
+3s
+3s    [1/2] Installing files[K[7;46H3s    [222/259] Building translation subprojects/vte/po/zh_TW/LC_M[10;46H3s (-> Generating .BUILDINFO file...), filbox 0m13[5;52H-> Stripping unneeded symbols from binaries and libraries...[7;54H31/259] Compiling C++ object termbox.p/util.cc.o[K[11;29r[29;1H[4S[1;30r[1;46H[7m4s[m
+4s
+4s
+4s
+4s
+
+4s
+
+
+4s (-> Generating .BUILDINFO file...), filbox 0m14[25;3H-> Generating .MTREE file...
+  -> Compressing package...
+==> Leaving fakeroot environment.
+==> Finished making: nfo-viewer 0.4.2-1 (Tue Dec  1 18:19:18 2026)

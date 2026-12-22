@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The first-audio probe (from unda, its M9, journal 0158, D-016 there; bench_kit D-012): captures the
+# rig's null sink monitor and prints when sound starts and stops. NOT a workspace member and not
+# part of any package: built on demand by `make sinktap`.
+[package]
+name = "sinktap"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+pipewire = "0.10"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+
+[workspace]

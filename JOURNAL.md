@@ -1,0 +1,10 @@
+# bench_kit (public) - journal
+
+One entry per version published here. What led to each change is in the owner's private lab repo, where the kit is
+built and measured; this journal starts with the public copy.
+
+## Index (newest first)
+| #    | date       | title | commits | decisions |
+|------|------------|-------|---------|-----------|
+| 0001 | 2026-12-22 | 0.4.6, the first one published | (this) | D-135 to D-158 |
+| 0000 | 2026-12-17 | The first public version | (this) | D-121, D-122, D-123, D-130 |

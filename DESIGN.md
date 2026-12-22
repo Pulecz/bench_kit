@@ -1,0 +1,155 @@
+# bench_kit (public) - Design
+
+Why the kit is the way it is, and the decisions its code cites. The full record, with the runs behind it, is in the
+owner's private lab repo; this file says what a reader of the code needs.
+
+Status legend: DECIDED (D-nnn, date), UNDECIDED (open question named), REJECTED (reason).
+
+**Ids in the code.** `D-n` is a row of the ledger below. `C-n` is a row of `TRUST.md`. `T-n`, `S-n` and `Sn` (a task, an
+experiment), `H-n`, `O-n`, `Q-n` (a question to the owner) and `journal NNNN` point into the lab repo: they mark where a
+number came from and are not needed to follow the code. An id behind a name (`blik:D-116`) belongs to that project. blik
+is an image viewer, unda a music player, bag an archiver: the kit's first three users.
+
+## 1. Why this exists, honestly
+Two projects of one owner built a benchmark of desktop programs within weeks of each other, one for image viewers on a
+real display, one for music players in a private session. Each had what the other lacked, and both were bitten by the
+same fault: a kill by name, which once closed every terminal of the owner. The kit is the two made one.
+
+No existing tool did the job. Command timers such as hyperfine time a command's end, not a window's picture or a key's
+effect. Benchmark harnesses isolate batch tools, not a window in a session. The README's "Why not" names the closest ones.
+
+Searches: the documentation of eleven tools read by URL on 2026-10-10 (Optuna, hyperfine, asv, ReFrame, BenchExec,
+pytest-benchmark, Google Benchmark, criterion.rs, Hydra, MLflow, JUBE); four of them again on 2026-12-17.
+
+## 2. Place in the ecosystem, non-goals
+- **For** a project that compares its program with others on one machine. The project keeps its programs, launch lines,
+  inputs, metrics and pass bar (D-001); the kit holds the session, the keys, the probes, the records and the verdicts.
+- **Never:** a benchmark of its own, a results website, a place for one project's settings, or something that takes a
+  person's display without their go.
+- **Effort goes to** isolation and proof: that a number measured the right process, in the right session, with the
+  feature on.
+
+## 3. Constraints
+- Linux with sway; built and tested on Arch Linux only.
+- The user's own processes are sacred: never stopped, their settings never written.
+- A run on a real display takes its user's go. Headless runs do not.
+- Python from the standard library first; numpy, pyte, evdev and the browser packages only where a probe needs them.
+
+## 4. Design principles
+1. Never kill by name (D-002). A name is not an identity.
+2. A plausible number is not proof the feature ran: probes keep evidence, and a project checks it before a long run.
+3. Measure what the user sees, from outside the process. A program's own timers are a cross-check.
+4. The same session for every program: output mode, graphics card, no network, CPUs, fresh settings.
+5. Every run carries its record, so numbers years apart compare honestly (D-005).
+6. Fail loudly: a check that fails names its fix; nothing falls back silently.
+7. A probe can be what it measures: every probe's side effect is written down (`manifest.PROBE_NOTES`).
+8. A comparison flags chance: dozens of rows flag a few by luck, so a shift must leave the spread too (D-009).
+
+## 5. What a verdict means
+`compare` reads two sets of runs. A row is FLAGGED when the medians differ by more than 5 % and 3 ms (0.5 points for CPU)
+and by more than the larger interquartile range of the two sides. Fewer than five runs a side is never PASS or FAIL. A
+metric may be declared exact, or judged within a tolerance (D-013, D-019). A screen time is judged only where the probe
+itself ran at the same speed on both sides (D-025).
+
+## 6. Sessions
+- **Headless:** a private sway renders on the graphics card that drives the display, in the display's mode.
+- **On a real display:** keys go through `uinput` behind a check of the focused window.
+- A headless result is not assumed to equal one on a display: `parity` compares the two, metric by metric (D-015).
+
+## Open questions ledger (LIVING)
+None open here. What is not proven yet is in `TRUST.md`.
+
+## Decisions ledger (LIVING, append only)
+Retold from the lab's ledger: what holds, and the reason where the code needs it. Numbers missing here belong to the lab.
+
+| id | date | decision |
+|---|---|---|
+| D-001 | 2026-10-08 | The kit holds the session, keys, probes, checks, records and the result format; a project keeps its programs, launch lines, inputs, metrics and pass bar |
+| D-002 | 2026-10-08 | Never kill by name or pattern: a pid recorded at start, its process group, or a process proven ours by `BENCH_KIT_RT` in its environment; the kit's sway by its socket or its config path. `tools/no_kill_by_name.py` checks the code |
+| D-005 | 2026-10-08 | Each run writes one long CSV, a manifest (JSON) and a package list. CPU is in percent of one core |
+| D-006 | 2026-10-08 | Two kinds of run: the real display, with its user's go, and headless. A headless number is not published until `parity` passes for that metric |
+| D-008 | 2026-10-08 | A repeat moves when a median shifts by more than 5 % and 3 ms, or CPU by 0.5 points, at five runs or more; it is marked, never silently trusted |
+| D-009 | 2026-10-09 | D-008 sharpened: the shift must also exceed the larger interquartile range of the two sides |
+| D-010 | 2026-10-09 | A profile (`conf/profiles/<name>.toml`) sets once what a project's session starts, which CPUs programs and driver get, and which of the owner's paths are watched |
+| D-011 | 2026-10-09 | A profile says whether its results may be published: `local` never leaves the machine, `gated` needs D-006's parity |
+| D-012 | 2026-10-09 | A probe may be a Rust crate inside the kit, built on demand with its own lock file, never by a bare `make` |
+| D-013 | 2026-10-09 | Sides under five runs are compared as INFORMAL only. A metric declared deterministic is judged by equality from one run |
+| D-014 | 2026-10-09 | In 0.x a rename, a removal or a changed default raises the minor version, an addition or a fix the patch. `bench_kit.API` lists what a project may import; `require("0.3")` refuses another minor |
+| D-015 | 2026-10-09 | Headless against display is judged per metric from paired runs with identical arguments; one flagged program fails the metric |
+| D-016 | 2026-10-10 | A manifest's strings pass a map of names to labels, and the home directory reads `~`; host name, package list and process list can be left out |
+| D-018 | 2026-10-10 | `sweep` makes the product of named value lists, with strict placeholders, and records the points |
+| D-019 | 2026-10-10 | A metric may carry a tolerance: every value of both sides within it, from one run |
+| D-020 | 2026-10-10 | A changed shape of a name in `bench_kit.API` is a new minor version |
+| D-021 | 2026-10-10 | What else runs during a measurement is recorded, by the monitor of D-026 |
+| D-022 | 2026-10-11 | Each check or run leaves a mark in `/run/user/<uid>/bench_kit/`, so two sessions do not measure over each other. It sees only those that take part |
+| D-023 | 2026-10-11 | `queue` runs steps in series from a TOML file, each in its own process group, and goes on after a failure |
+| D-025 | 2026-10-11 | A screen time is judged only where the probe's own capture time held within 3 ms between the sides |
+| D-026 | 2026-10-11 | `probes.disturb` records the CPU used by everything that is not ours, per group of cores that share a cache; shown, never deciding |
+| D-027 | 2026-10-11 | A Mann-Whitney p is shown beside a row with nine runs or more a side; it never decides |
+| D-028 | 2026-10-12 | One virtual pointer per run: a device made for each call loses events in the headless session |
+| D-029 | 2026-10-12 | `probes.gpuload` does for the graphics card what D-026 does for the CPU; shown, never deciding |
+| D-030 | 2026-10-12 | In a queue file `dir` is relative to the file, `log` to where the queue was started |
+| D-032 | 2026-10-12 | A check before a display run warns past a day of uptime or with swap in use: screen captures grow slower with both |
+| D-034 | 2026-10-12 | A session that runs several benchmarks holds one mark over the gaps between them |
+| D-035 | 2026-10-12 | Clock and instructions come from `perf`, an optional tool; `available()` says why not |
+| D-037 | 2026-10-13 | The window has a soft limit, by which a step must be expected to end to be started, and a hard one, at which what still runs gets SIGTERM and 60 s later SIGKILL; since D-156 the queue has keys for both |
+| D-042 | 2026-10-14 | Runs on other machines go through exarch, a tool not released yet; not part of this version (D-123) |
+| D-048 | 2026-10-14 | A command is started through GNU time, because a child of Python reports Python's own peak memory |
+| D-053 | 2026-10-15 | The bars for one command (C-13): time within 1 ms of the truth plus the machine's launch cost, CPU within 1 % or 5 ms, memory within 1 % |
+| D-058 | 2026-10-15 | A process that a command leaves running is found by a token in its environment, named in the result and never stopped |
+| D-067 | 2026-10-16 | The browser tool: headless Chromium and Firefox, a fresh profile for each run; its packages stay out of the kit's import path |
+| D-071 | 2026-10-16 | A screen time counts only when the picture matches the reference at 0.95 or better |
+| D-072 | 2026-10-16 | A queue step marked `always` runs even after the queue was stopped, so a step that undoes something is not lost |
+| D-073 | 2026-10-16 | The browser tool can run a command before each run of one page; its time is not measured |
+| D-074 | 2026-10-16 | Scroll notches and held modifier keys in the headless session |
+| D-079 | 2026-10-17 | `compare` names the build of each side and marks a difference; it still compares |
+| D-080 | 2026-10-18 | Where a machine has no counters for it, the time spent throttled is inferred from heat and clock |
+| D-081 | 2026-10-18 | The browser tool also records when a page's last byte came; `--redact-page` keeps a private address out of the record |
+| D-083 | 2026-10-20 | The terminal probe answers a program's questions as a plain xterm 377 |
+| D-086 | 2026-10-21 | A queue file may name the requests it serves |
+| D-093 | 2026-10-30 | The rig reads the load before it starts and refuses when other programs keep more than 1.5 cores busy near the measured one; `BENCH_KIT_FORCE=1` runs anyway |
+| D-095 | 2026-10-30 | `probes.photon` reports when it received the compositor's answer, not the stamp inside it, which came too early |
+| D-096 | 2026-10-30 | `probes.photon` speaks Wayland from Python's standard library |
+| D-097 | 2026-10-30 | `manifest.write` records the load the rig read |
+| D-104 | 2026-11-19 | An error in the terminal emulator ends the probe with that error; every wait names it |
+| D-105 | 2026-11-19 | A program under the terminal probe dies with the probe |
+| D-106 | 2026-11-19 | The terminal probe waits for events, never for a fixed time |
+| D-107 | 2026-11-19 | Pictures sent to a terminal are dropped before the emulator and counted, never drawn as text |
+| D-108 | 2026-11-19 | The terminal probe checks only the rows that changed, so its own work does not delay a time stamp |
+| D-109 | 2026-11-19 | The rig refuses on low memory or graphics memory as it does on load |
+| D-110 | 2026-11-24 | A screen time that falls on whole display frames is judged by frame, when declared so |
+| D-111 | 2026-11-28 | A program under the terminal probe always gets `TERM=xterm-256color` |
+| D-112 | 2026-11-28 | A drag is a held button with each step sent on its own; the button is released whatever happens |
+| D-116 | 2026-11-30 | A left-behind process that lost its environment is found by its parent instead (extends D-058) |
+| D-117 | 2026-12-01 | Scrolling within margins and two kinds of keyboard sequence that the emulator lacks are handled by the probe |
+| D-118 | 2026-12-01 | So are moving by tab stops, repeating a character and going to a column |
+| D-119 | 2026-12-05 | A package list's first line names the machine it is from |
+| D-120 | 2026-12-10 | A display that is off and has no layout reserves no room for a bar |
+| D-121 | 2026-12-17 | The first public version is a 0.x: it waited for the nine claims that need no camera and nobody's screen. Version 1.0.0 waits for all 21 |
+| D-122 | 2026-12-17 | This repo is written from a private lab repo by a copy tool; every commit passes a check for private data first |
+| D-123 | 2026-12-17 | The part for several machines is left out until exarch is released; nothing else in the kit depends on it |
+| D-126 | 2026-12-17 | Home paths, private names and terminal escapes are removed where a file is written (`clean`) |
+| D-127 | 2026-12-17 | The process sampler says what it could not see: a memory peak between two samples, a child that ended |
+| D-129 | 2026-12-17 | `reach` sends each key once and looks for a change on the screen before anything is timed |
+| D-130 | 2026-12-17 | What this repo holds is one list in the lab; a file on no list stops the copy |
+| D-132 | 2026-12-17 | A second screen probe, `probes.frames`, stays connected to sway and gets each changed frame; opt-in, and its numbers do not compare with the screenshot probe's |
+| D-133 | 2026-12-17 | A CSV names the metric that tells whether the right picture was shown, and its bar; under it a screen time is shown untrusted and not judged |
+| D-135 | 2026-12-19 | A fit line may name the conditions it applies to; under them D-133 holds, under any other a screen time is judged as without a fit |
+| D-136 | 2026-12-19 | The contender check reads a contender's CPUs against the set the caller pinned it to, and the manifest says the caller chose that set |
+| D-138 | 2026-12-22 | A pointer motion of part of a pixel is its own call, `nudge`; `move_to` keeps landing on whole pixels, so no existing bench moves |
+| D-139 | 2026-12-22 | The rig switches the box's implicit Vulkan layers (overlays, frame generators, capture hooks) off for what it measures, all but Mesa's device selection, by the variable each layer's own manifest names; the manifest of a run lists them |
+| D-140 | 2026-12-22 | `no_titlebar` takes sway's titlebar off for a batch on a real display and gives back what sway's config sets; the value is read from the config, since sway does not tell it |
+| D-141 | 2026-12-22 | A corpus can be put out of the page cache or into it before every launch, without root, and the share in memory is recorded; a launch not in the state asked for is invalid |
+| D-142 | 2026-12-22 | On a CPU with fast and slow cores the manifest names both sets and the cpus a run was allowed; which kind a launch used is not recorded, since the cheap reading was wrong in half of the launches |
+| D-143 | 2026-12-22 | A run with over 1.5 cores of other programs' work on its own L3 domain is marked busy in every report; the mark never changes a verdict. The bar was measured on one machine with two L3 domains |
+| D-145 | 2026-12-22 | A Claude Code hook warns a session that is about to build or test while another project measures; it never blocks |
+| D-146 | 2026-12-22 | A failed screen capture is tried again after a second; a second failure costs that run and not the batch, and every failure is listed |
+| D-147 | 2026-12-22 | A program's own paint times are read in runs without a screen probe: on a real display even the light probe made one browser's first paint a display frame later |
+| D-148 | 2026-12-22 | The process sampler takes its time when it reads the counts; before, a load that changed during a window put up to 1.7 points of error on a 3 s CPU figure |
+| D-149 | 2026-12-22 | The time of a page's last byte is not reported for Firefox: its own clock stops at the first part of a streamed page, and the driver's right answer slows the page |
+| D-150 | 2026-12-22 | No helper for the phases of a Python program's start: `python -X importtime` answers it |
+| D-154 | 2026-12-22 | A contender can carry its own environment values, filled from a sweep's point and named in the manifest, and a hook that runs before each of its launches, untimed |
+| D-155 | 2026-12-22 | A server under test is started per sweep point, waited for until its address answers, measured, and stopped with everything in its process group; a server already at that address is refused |
+| D-156 | 2026-12-22 | A queue can have a time window: a step starts only if its estimate ends by `soft_at`, and the one running at `stop_at` is stopped |
+| D-157 | 2026-12-22 | The manifest names the compilers of the tested binary, read from the file, and can carry one build per contender; a comparison marks different compilers |
+| D-158 | 2026-12-22 | A screen time of Chromium is compared with Chromium's only: on a real display the light probe itself puts about one frame into it, at any window size, and a simple program's window shows no such frame. The cause is not found |

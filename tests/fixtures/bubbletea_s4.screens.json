@@ -1,0 +1,281 @@
+{
+ "log": "bubbletea_s4.log",
+ "bytes": 31798,
+ "rows": 30,
+ "cols": 120,
+ "oracle": "libvterm 0.3.3",
+ "checkpoints": [
+  [
+   44,
+   "a0bdb7e71846a959dad4890557156530d5b836126491ac853ac3c629c04c9030"
+  ],
+  [
+   1043,
+   "35d5ab10c733b78140c4626ffe794bf5045775d9bf2ea2a9e73388b2260dd15d"
+  ],
+  [
+   1479,
+   "ef7c7de397799ccec6370983959e90f4c6aedb9e9b42762ec77b897692b11571"
+  ],
+  [
+   1613,
+   "a81c70c2e10728089a012bac292a2cfb4ef2297a87d7e9b15e4b9ddf508e2428"
+  ],
+  [
+   1616,
+   "7433daba25a422639036b7b884be54a191aeb61c80966f3920212356fdd3ee76"
+  ],
+  [
+   2175,
+   "90037552f871b1ceb9dac51470918f9be8f19d4d8eda3217fbe7a04186f2bb06"
+  ],
+  [
+   3118,
+   "2926525002111f0fb0aa137fe10f91ec6a0dd8aaa3498a2d888b31c452622829"
+  ],
+  [
+   3173,
+   "f68fe972edf77bd91efd3c65487ddc031d970b22bea6be5c41ecda1dfd36fa6b"
+  ],
+  [
+   3473,
+   "0e1278c3144181eecdf4c14e7fa93e4c228b43eeae37ec9273313ca636ff986b"
+  ],
+  [
+   3476,
+   "2dc51d58cf99a92bc6acaea9669c56c2952db408180ae208077e73a12e4665c4"
+  ],
+  [
+   4141,
+   "2d930842e2b0433deaa29de297ed2b1d27abd51638b912ae67a86eca95350c04"
+  ],
+  [
+   4726,
+   "9d68301a04d2192d9bc8674c1615fbdef9d6e9cb76856dd61d36b0bec8936ef5"
+  ],
+  [
+   5227,
+   "26d206c6661bfe2be42a16d038981ee4bdacb1eb8209f983b7ef6d575846c5f3"
+  ],
+  [
+   5775,
+   "0018963502f31228d1ed59adfaa1e528c7c137074973f14fdfb7016ab9006e89"
+  ],
+  [
+   6149,
+   "08eb0ed106b26af5b50532bacc23d68b21bf4cb1182c037413bd1c57b018a7c6"
+  ],
+  [
+   6589,
+   "fd2103eef06c91dea11be7221e0af309ac1b2b17e69f669f67be3b65053b2516"
+  ],
+  [
+   7468,
+   "92e1a0f56cb902bc15d6125b9562b5aadf4b9d693419844e7e786fa90cc29152"
+  ],
+  [
+   8212,
+   "95668cd672a2d88674856ff4decf7fe8f3a32230394d57f755456f94459b92bb"
+  ],
+  [
+   8395,
+   "665bd069dfab998a9892fa4a23662d605622da7eb75db23eb229234d51858cd4"
+  ],
+  [
+   9236,
+   "04502ef4a42d794bb09c04ef957d975bd7bd607f8e0d3f9d5b7b28c032e42eae"
+  ],
+  [
+   10492,
+   "5ba6f993a947650b1d287fcdec0a0f9178ea683b1cb445b14f5972377f8c8ce3"
+  ],
+  [
+   10929,
+   "8666ae85832c4c6e9d9e55e658c12bfc9ba9e519049cfa2da0af4ef96a580aac"
+  ],
+  [
+   11283,
+   "d5f57b64f555fbaa24ef0bc649ca6c8b111ce64d989c574820523e6680cdfed9"
+  ],
+  [
+   11293,
+   "c43ec6d0fc13047068c979e6ba2e769d2ae9c0ac4457c2204a1616ec87abf9be"
+  ],
+  [
+   11368,
+   "da0afc91283c205e11f262ae06585d91009613622cb55d5d44f0b595fb347f01"
+  ],
+  [
+   12046,
+   "662d586635b5d8f3b7b2bd1328e7d05d08399266f088121c29b9afec4d8830cf"
+  ],
+  [
+   12356,
+   "88db700ff8aa0182f91deacab8f151f7ed9cb948792178eddf425a44e6835362"
+  ],
+  [
+   12366,
+   "444691f50aebf292312fa2e7c5507d95b32471d92483005c8130d767db4451f3"
+  ],
+  [
+   12705,
+   "bb304eafe29cbd5166080a07c67bc30e3726f5bbc15f1747b6fb730c9044ba7f"
+  ],
+  [
+   13350,
+   "9038a598206e6bfada68e7d14fdfe679e0455578231392cfd5ce700f2f67b925"
+  ],
+  [
+   15327,
+   "307a38d192f01295efee2adb00cda7de4ed90d57bc978bb57031b4f7bbc31872"
+  ],
+  [
+   15341,
+   "e6878303a6a12de90124d9330519571b2f1f9774d72ba40dbc9cce4c35383413"
+  ],
+  [
+   15344,
+   "60e227baacc237251c5a142c5f8f401471564df11d01989e5507affdf3039145"
+  ],
+  [
+   15359,
+   "60e227baacc237251c5a142c5f8f401471564df11d01989e5507affdf3039145"
+  ],
+  [
+   15364,
+   "126cc57960cdad6a1959c14d9f7f916aa4735b1847acac7021c9315275388d1f"
+  ],
+  [
+   16390,
+   "9e3b27707bae4e9ea8bd9c70cc5b46fa7c575a43b7cce2ec9f2f5a86d7f04e7e"
+  ],
+  [
+   17484,
+   "e570d432e11a230aa61d364c343be1de640466234212d2ad7e5455571cd043be"
+  ],
+  [
+   17913,
+   "4c9591f052367a05fa07d88e725747d9727733a02b6b1686e12e345e21dc689b"
+  ],
+  [
+   18533,
+   "9eb85b307b70c3554481993e7fc724f0ea01c6299c92f3462d63ee7924d418aa"
+  ],
+  [
+   19147,
+   "d03dfe5a0e9133294596bba426020942bb42bf685c0f93101a19c8d88b04d405"
+  ],
+  [
+   19539,
+   "a742ef5c846165c469325018e62392f45723d4dcbd4ddace5c877d93aad10c5c"
+  ],
+  [
+   20992,
+   "0bd4fcc5177fb325361481305b7f6f8f056772676411efdd4444e3e7ce27f724"
+  ],
+  [
+   21006,
+   "c2e836faf716ed5ec94c3dd20e9b5f9d106141f59345f1a951e6d72a0d4c86b6"
+  ],
+  [
+   21009,
+   "1e8ea99242788bdc2b72b11f2ea93a3e45558e81e478d158972248a18e1f10c1"
+  ],
+  [
+   21528,
+   "4a7bf475349f76c8084896ec0d2f7879c7bb45e553f915390a7e9fcf6e8705be"
+  ],
+  [
+   23233,
+   "8764a92f8e517168167df3631787484d73c251b1e3f83b1e1988956a30b70feb"
+  ],
+  [
+   25478,
+   "929012d677ad975594684b4816b6894a683656dd54aecf73fcc6a88d4a8e559f"
+  ],
+  [
+   25496,
+   "afd062fd71c05c85758bf8f0676cc862d33f3832478f8ee7147500af3cd6b8ea"
+  ],
+  [
+   25644,
+   "2285a33cb987df99b55ed84c532bf4165d425f6ac44b6e8d6783eb1fce619268"
+  ],
+  [
+   26691,
+   "6861eac024dff4f79610e20ba9c62abdfdf9dbb687a625ab2ac6510d6f0ab14e"
+  ],
+  [
+   27653,
+   "bec4b88aa283b145998b94c997c16059b97fe1d445f9745129dde537fe7b58fe"
+  ],
+  [
+   28179,
+   "a68cc681e34a3a3dc3d954a73e52dcb2a7b4bbf028786c96398ffa0f0f8b7039"
+  ],
+  [
+   28705,
+   "ec116e91d86c183046aaa8ba09a411f9322c14ade8f2af4f5e2f429c3526ae32"
+  ],
+  [
+   28847,
+   "4c5427ad8f51ccd92d5baa79c33d3df531b10429ca1e5175b4b5f890d1a09fe5"
+  ],
+  [
+   30914,
+   "6882699ca125673cef76d8e1e05f90f31452cb4106ecdcfb72e6f042a7c8895c"
+  ],
+  [
+   31157,
+   "49c3ae9ecda005499abc6ef3338e711b69a15bff8c19763a232ab0c1ace5053b"
+  ],
+  [
+   31471,
+   "090886208635ef568a253667ec92ef64aa554847593b982c7af0a6e525883004"
+  ],
+  [
+   31756,
+   "848029b13bc309187ee74fe21315cfd7a285fef3c4ebe19c66984f4ff4bf3305"
+  ],
+  [
+   31765,
+   "d65c5b1c9fb0c7e65462926b83ef53b9f5cae4611629b7cc7145abed3d99c4cd"
+  ],
+  [
+   31798,
+   "11f748e10056336b103e75b231d77c9b2e0dc52e03d37a947e92c79d3e1fd754"
+  ]
+ ],
+ "end": [
+  "nfo-viewer               ok               0m07s    Finished making: nfo-viewer 0.4.2-1 (Tue Dec  1 18:19:18 202",
+  "filbox                   ok               0m08s    Finished making: filbox 5.0.0-1 (Tue Dec  1 18:19:20 2026)",
+  "libabcd                  ok               0m07s    Finished making: libabcd 5.0.0-1 (Tue Dec  1 18:19:18 2026)",
+  "pixbox                   ok               0m19s    Finished making: pixbox 1:3.23.4-1 (Tue Dec  1 18:19:43 2026",
+  "logdaemon                ok               0m07s    Finished making: logdaemon 1.0.0-4 (Tue Dec  1 18:19:19 2026",
+  "s4-skip-example          skip:pixbox      0m00s",
+  "termbox                  ok               0m12s    Finished making: termbox 16.16-2 (Tue Dec  1 18:19:28 2026)",
+  "vkfilter                 ok               0m06s    Finished making: vkfilter 0.3.2.10-1 (Tue Dec  1 18:19:16 20",
+  "wltool                   ok               0m03s    Finished making: wltool 0.2.2-2 (Tue Dec  1 18:19:11 2026)",
+  "",
+  "-- Installing: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/pixbox/pkg/pixbox/usr/lib/pixbo",
+  "-- Set non-toolchain portion of runtime path of \"/home/user//playground/claude/tools/spikes/s4_language/.cache/builds/wo",
+  "-- Installing: /home/user//playground/claude/tools/spikes/s4_language/.cache/builds/work/pixbox/pkg/pixbox/usr/lib/pixbo",
+  "==> Tidying install...",
+  "  -> Removing libtool files...",
+  "  -> Purging unreproducible ruby files...",
+  "  -> Removing static library files...",
+  "  -> Purging unwanted files...",
+  "  -> Stripping unneeded symbols from binaries and libraries...",
+  "  -> Compressing man and info pages...",
+  "==> Checking for packaging issues...",
+  "==> Creating package \"pixbox\"...",
+  "  -> Generating .PKGINFO file...",
+  "  -> Generating .BUILDINFO file...",
+  "  -> Generating .MTREE file...",
+  "  -> Compressing package...",
+  "==> Leaving fakeroot environment.",
+  "==> Finished making: pixbox 1:3.23.4-1 (Tue Dec  1 18:19:43 2026)",
+  "",
+  "S4 run | 9 of 9 done | ended | selected pixbox"
+ ]
+}

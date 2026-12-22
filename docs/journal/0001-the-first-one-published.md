@@ -1,0 +1,22 @@
+# 0001 - 2026-12-22: 0.4.6, the first one published
+
+- **Date:** 2026-12-22
+- **Commits:** (this entry's commit)
+- **Tier:** 2 (the kit's code from the lab)
+- **Decisions:** D-135, D-136, D-138 to D-143, D-145 to D-150, D-154 to D-158
+
+## What was done
+- The lab's 0.4.6 without the part for several machines (D-123). `CHANGELOG.md` says what is new since 0.3.1.
+- Two claims that were open in 0.3.1 have passed: a program's own timers against the screen (C-8), and a difference in
+  screen time with `probes.frames` (C-4). The absolute screen time (C-5) is the one left; it needs an outside clock.
+- The lab's copy tool now refuses a file that names one of the owner's machines. Eight comments had begun to.
+- The git history starts with this version: the copies before it were never published.
+
+## Assumptions + risks
+- **Assumed:** what a probe costs a program was measured with three programs (Chromium, Firefox, an image viewer) and a
+  window that draws a rectangle. **Would break if:** another program loses a frame as Chromium does. Measure yours with
+  and without the probe before you rely on a screen time beside another program's.
+- **Assumed:** Arch Linux with sway. Nothing else was tried.
+
+## How to verify
+- `make test` and `python -I tools/known.py` on your machine.

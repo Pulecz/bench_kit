@@ -1,0 +1,43 @@
+# Changelog
+
+In 0.x a new minor version may rename, remove or change a default; a patch only adds or fixes (D-014). The versions before
+the first public one are in the owner's lab repo.
+
+## 0.4.6 - 2026-12-22
+The first version published. Twenty of 21 claims proven (`TRUST.md`). Since 0.3.1, the copy this one was built on:
+
+Changed:
+- rig: the machine's implicit Vulkan layers (overlays, frame generators, capture hooks) are off for every program measured, and
+  the manifest names them (D-139). A Vulkan program's numbers may differ from those of 0.3.1.
+
+Fixed, and numbers change:
+- procstat, threads: a sample carries the time at which the counts were read (D-148). A load that began or ended inside a
+  window had put up to 1.65 points on a 3 s CPU figure of a process tree, 0.70 now.
+- browserbench: the time of a page's last byte is an invalid row in Firefox (D-149). Its clock stops at the first part of a
+  streamed page: 1 to 9 ms for a page of 1.5 s.
+
+Fixed:
+- probes.sinktap: its lock file names rustix 1.1.7. The one before had an advisory (RUSTSEC-2026-0486) in functions the probe
+  never calls.
+- probes.region: one screen capture that times out costs its run, not the rest of the batch (D-146).
+
+Added:
+- compare, parity, report: a fit line names the conditions it applies to (D-135); a run beside more than 1.5 busy cores of
+  other programs is marked busy, and no verdict changes (D-143).
+- sweep, cmdbench: a setting can fill an environment variable; a program can carry its own environment and a step before each
+  launch, not timed (D-154).
+- service: a server under test, started for one setting, waited for, measured, and stopped with all it started (D-155).
+- cmdbench: `run(cache="cold")` or `"warm"` puts the input files out of memory or into it before every launch (D-141).
+- queue: a time window, `soft_at` and `stop_at` (D-156), and a step's `quiet` can ask for a low 1-minute load.
+- manifest: the compilers of the tested program, one build per program, and `tools/manifest.py --diff A B`, what differs
+  between two runs' machines (D-157); a hybrid processor's fast and slow cores (D-142).
+- vkbd: `VirtualPointer.nudge`, a motion of part of a pixel (D-138). window: `no_titlebar` for a run on a real display (D-140).
+- probes.ptyprobe: `resize`, a terminal's new size with the moment before it. probes.thermal: the clock under load.
+- rig: `check_contender(pid, cpus=...)` for a bench that places its programs itself (D-136).
+- tools/heavy_hook.py: a Claude Code hook that warns a session about to build while another project measures (D-145).
+
+Known:
+- A screen probe costs the program it watches, Chromium a whole display frame (D-147, D-158; README).
+
+## 0.3.1 - 2026-12-17
+The first copy from the lab meant for others, not published by itself. Eighteen of 21 claims proven.

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# blik, an image viewer: its headless rig (blik:D-115, blik:D-116, blik:D-117). The
+# owner's bar is reserved, so windows are 3440x1416 as on DP-1; contenders on the big-L3 CCD, the
+# driver unpinned; headless numbers wait for the DP-1 parity verdict (O-1).
+gui = true
+audio = false
+reserve = "owner"
+contenders = "big"
+driver = "unpinned"
+probes = ["region", "window", "gpumem", "procstat"]
+publish = "gated"
+# The owner's viewer config dirs that exist on their box (blik's handoff 2026-10-09, `[ -e ]` checked):
+# a run must leave them untouched, which proves the private XDG dirs held. oculante keeps its config
+# under XDG_DATA_HOME. Inert until blik's bench passes profile="blik" (blik T-055).
+watch = [".config/qView", ".config/nomacs", ".config/geeqie", ".config/xnviewmp", ".config/blik", ".local/share/oculante"]

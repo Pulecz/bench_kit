@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# unda, a music player: its batch 1 rig, carried into the kit (unda handoff 2026-10-09, D-010).
+# Windows 3440x1440 with nothing reserved (batch 1's geometry, the owner's ruling for batch 2); the
+# driver and its probes on the CPUs the contenders do not use; results stay local (D-011).
+gui = true
+audio = true
+reserve = [0, 0]
+contenders = "big"
+driver = "other"
+probes = ["procstat", "ptyprobe", "sinktap", "threads"]
+publish = "local"
+# unda adds its contenders' own config dirs (its contenders.toml `owner = [...]`) at Rig.up(watch=...).
+watch = [".config/mpd"]
