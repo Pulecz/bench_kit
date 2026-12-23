@@ -351,22 +351,23 @@ def doc(obj, pp=None):
     return obj
 
 
-def file(path, pp=None):
-    """A finished text log cleaned in place, line by line; its inode, mode and mtime stay. -> True when it changed."""
+def file(path, pp=None, opener=None):
+    """A finished text log cleaned in place, line by line; its inode, mode and mtime stay. -> True when it changed. It is opened once,
+    by `opener` when there is one (`ownership.closed` refuses another user's link), so what was asked about is what is written."""
     pp, f, changed = pairs() if pp is None else pp, Escapes(), False
-    path = Path(path)
-    with open(path, "rb") as src, tempfile.TemporaryFile() as tmp:
-        was = os.fstat(src.fileno())
-        for line in src:
+    with open(path, "r+b", opener=opener) as log, tempfile.TemporaryFile() as tmp:
+        was = os.fstat(log.fileno())
+        for line in log:
             new = paths(f.feed(line), pp)
             changed = changed or new != line
             tmp.write(new)
         if not changed:
             return False
         tmp.seek(0)
-        with open(path, "r+b") as dst:
-            while block := tmp.read(1 << 20):
-                dst.write(block)
-            dst.truncate()
-    os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
+        log.seek(0)
+        while block := tmp.read(1 << 20):
+            log.write(block)
+        log.truncate()
+        log.flush()
+        os.utime(log.fileno(), ns=(was.st_atime_ns, was.st_mtime_ns))
     return True

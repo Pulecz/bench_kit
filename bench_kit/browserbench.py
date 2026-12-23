@@ -29,6 +29,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -383,6 +384,25 @@ def _redacted(text, urls):
     return clean.paths(text, _url_pairs(urls))
 
 
+def _public(url):
+    """An address as a record may hold it: without a login, and without the values of its query and its fragment. A page that is not
+    named by `--redact-page` can carry a password too."""
+    at, query = re.fullmatch(r"([^?#]*)(.*)", url, re.S).groups()
+    scheme, sep, rest = at.rpartition("://")
+    host, slash, path = rest.partition("/")
+    return scheme + sep + host.rpartition("@")[2] + slash + path + re.sub(r"([?&#;])([^=&#;?]*=)?[^&#;]*", r"\1\2...", query)
+
+
+def _program(cmd):
+    """The program a `--before-run` command starts with: what stands behind it, or before it as `NAME=value`, can be a secret."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:  # a quote without its end
+        words = []
+    words = (re.split(r"[;&|<>()$`]", w)[0] for w in words if not re.match(r"[^/]*=", w))
+    return next((w for w in words if w), "?")
+
+
 CODE = re.compile(r"net::ERR_[A-Z_]+|NS_ERROR_[A-Z_]+|Timeout \d+ms exceeded")
 
 
@@ -393,7 +413,7 @@ def _why(e, private, hidden):
     if isinstance(e, Told):
         return f"{kind}: {e}"[:200]
     if not hidden:
-        return _redacted(f"{kind}: {e}", private)[:200]
+        return _redacted(re.sub(r"\w{1,20}://\S+", lambda m: _public(m[0]), f"{kind}: {e}"), private)[:200]
     code = CODE.search(str(e))
     known = code and not any(code[0].lower() in unquote(url).lower() for url in private)
     return f"{kind}: {code[0] if known else 'its text is left out, the page is private'}"
@@ -424,7 +444,7 @@ def _before(cmd, log, private=()):
         except subprocess.TimeoutExpired:
             return f"--before-run did not end within {HOOK_S} s"
         finally:
-            clean.file(log, _url_pairs(private) + clean.pairs())
+            clean.file(log, _url_pairs(private) + clean.pairs(), opener=ownership.closed)
     return f"--before-run exited {rc}" if rc else ""
 
 
@@ -538,15 +558,15 @@ def main(argv=None):
         w.close()
         static, pk = manifest.static(a.project, a.repo, contenders=versions,
                                      extra={"rig": {"kind": "a browser of its own, headless"},
-                                            "pages": {label: "<redacted>" if label in a.redact_page else url
+                                            "pages": {label: "<redacted>" if label in a.redact_page else _public(url)
                                                       for label, url in pages},
                                             "marks": marks,
-                                            "before_run": {k: _redacted(v, private) for k, v in hooks.items()}})
+                                            "before_run": {k: _redacted(_program(v), private) for k, v in hooks.items()}})
         try:
             manifest.write(out, static, pk, m_start, manifest.capture("end"))
         finally:
-            if hook_log.is_file():  # a server that a hook left running wrote into it since
-                clean.file(hook_log, _url_pairs(private) + clean.pairs())
+            if hooks and hook_log.exists():  # a server that a hook left running wrote into it since
+                clean.file(hook_log, _url_pairs(private) + clean.pairs(), opener=ownership.closed)
     clean.tell(f"browserbench: {a.runs} runs x {len(engines)} engines x {len(pages)} pages -> {out}")
     return 0
 

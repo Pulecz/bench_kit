@@ -37,6 +37,8 @@
   runs anyway. `down` reads it again. Both go to `rig.load` and `<scratch>/load.json`.
 """
 
+import base64
+import binascii
 import json
 import os
 import pwd
@@ -87,8 +89,9 @@ SECRET_VALUE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY|PuTTY-User-Key-File|AGE-SECRET-KEY-1|(?:^|[:\"'=] ?)(?:[Bb]earer +\S{8}|[Bb]asic +[\w+/=-]{12})|(?<![A-Za-z0-9])(?:"
     r"(?:gh[a-z]_|github_pat_|gl[a-z]{2,6}-|xox[a-z]-|xapp-|sk-[A-Za-z]*-?|[a-z]{2,5}_(?:live|test|prod)_|whsec_|SG\.|ya29\.|1//0|GOCSPX-|AIza|AKIA|ASIA|"
     r"do[a-z]_v1_|npm_|pypi-|rubygems_|dckr_[a-z]{3}_|hf_|gsk_|nvapi-|r8_|shp[a-z]{2}_|sq0[a-z]{3}-|lin_api_|ATATT3|ATCTT3|hv[bs]\.|tskey-|glsa_|ntn_|"
-    r"PMAK-|sntry[a-z]_|figd_|dp\.[a-z]{2}\.|eyJ[A-Za-z0-9_-]{4,400}\.eyJ)[A-Za-z0-9_-]{12}|(?:SK|dapi|key-)[0-9a-f]{32})|"
+    r"PMAK-|sntry[a-z]_|figd_|dp\.[a-z]{2}\.|eyJ[A-Za-z0-9_-]{4,4000}\.eyJ)[A-Za-z0-9_-]{12}|(?:SK|dapi|key-)[0-9a-f]{32})|"
     r"hooks\.slack\.com/[a-z]+/\S|discord(?:app)?\.com/api/webhooks/\S|api\.telegram\.org/bot\S|\.webhook\.office\.com/\S")
+BASIC = re.compile(r"(?:^|[:\"'=] ?)basic +([\w+/-]{4,11})", re.I)  # a short login; `secret` reads it, for `basic settings` is none
 PARAMETER = re.compile(r"(?:^|[?&#;\s\"'])([\w.%-]{1,80})=(?=[^&\s]{6})")
 SIGNATURE = re.compile(r"(?<![A-Z])SIG(NATURE)?(?![A-Z])|SESS(ION)?_?ID", re.I)
 SECRET_ADDRESS = re.compile(r"PROXY|URL|URI|CONN|ADDR|HOST|SERVER|DATABASE", re.I)
@@ -104,8 +107,25 @@ def secret(name, value):
     if any(SECRET.search("_" + p) or SIGNATURE.search(p) for p in PARAMETER.findall(value)):
         return True
     login = "://" if not SECRET_ADDRESS.search(name) else ":"
-    return bool(SECRET.search(name) or SECRET_VALUE.search(value)
+    return bool(SECRET.search(name) or SECRET_VALUE.search(value) or any(_login(b) for b in BASIC.findall(value))
                 or any(0 <= word.find(login) < word.rfind("@") - len(login) + (login != ":") for word in value.split()))
+
+
+def _login(text):
+    """Is this base64 of `user:password`?"""
+    try:
+        return b":" in base64.b64decode(text.replace("-", "+").replace("_", "/") + "==")
+    except (binascii.Error, ValueError):  # no base64
+        return False
+
+
+def passed(env):
+    """(what of the environment `env` reaches a program under test, the names held back as credentials)"""
+    env = {k: v for k, v in env.items() if k not in DROP and not k.startswith(("PULSE_", "UWSM_", "WLR_"))}
+    held = sorted(k for k, v in env.items() if secret(k, v))
+    for k in held:
+        del env[k]
+    return env, held
 
 
 def log(msg):
@@ -407,9 +427,12 @@ class Rig:
 
     def _starter(self):
         """What the rig that is up under this name says of itself: its scratch, the process that started it, since when. {} when
-        nothing is up, or a kit before 0.4.10 started it."""
+        nothing is up, a kit before 0.4.10 started it, or the directory is not this user's own: whoever made it wrote the record."""
+        f = self.rt / STARTER
+        if not ownership.mine(self.rt, closed=True) or not f.is_file():
+            return {}
         try:
-            doc = clean.parsed((self.rt / STARTER).read_text())
+            doc = clean.parsed(f.read_text())
         except (OSError, ValueError):
             return {}
         return doc if isinstance(doc, dict) else {}
@@ -462,9 +485,17 @@ class Rig:
         shutil.rmtree(path, ignore_errors=True)
 
     # ---------- state ----------
+    def _not_ours(self):
+        """Why nothing in the scratch is the rig's word, or None. `up` asks in `_own_scratch`; this makes nothing."""
+        return ownership.refusal(self.scratch) if os.path.lexists(self.scratch) else None
+
     def _kept(self, path):
         """A record of the rig's own in its scratch, or None. A power cut leaves such a file empty or half written, and `down` has to
-        work after one: it is said and counts as none."""
+        work after one: it is said and counts as none. So does every record in a scratch that others can write to: `down` then stops
+        what carries this rig's token and follows nothing that stands there."""
+        if why := self._not_ours():
+            log(f"{path.name} counts as none: the scratch {why}")
+            return None
         try:
             return clean.record(path.read_text())
         except FileNotFoundError:
@@ -538,10 +569,7 @@ class Rig:
             self._emptied.add(home)
         for d in (".config", ".local/share", ".local/state", ".cache"):
             (home / d).mkdir(parents=True, exist_ok=True)
-        env = {k: v for k, v in os.environ.items() if k not in DROP and not k.startswith(("PULSE_", "UWSM_", "WLR_"))}
-        self.held_back = sorted(k for k, v in env.items() if secret(k, v))
-        for k in self.held_back:
-            del env[k]
+        env, self.held_back = passed(os.environ)
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
                    XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"),
                    **self._addresses(st), **{TOKEN: str(self.rt)})
@@ -874,13 +902,15 @@ class Rig:
         """The memory check between runs (D-109): MemAvailable, swap and, on a GUI rig, the display GPU's free VRAM,
         against this rig's floors. Raises loadcheck.Busy below them unless forced; returns the reading, which is
         also appended to `load["headroom"]` and load.json. A driver calls it before each run."""
+        if why := self._not_ours():
+            raise SystemExit(f"rig: the scratch {why}")
         st = self.state() or {}
         if self.load is None:  # a driver in another process than the one that ran up()
             self.load = self._kept(self.load_file) or {"headroom": []}
         try:
             return self._headroom("run", bool(st.get("gui")))
         finally:
-            self.load_file.write_text(json.dumps(self.load, indent=1))
+            ownership.write_new(self.load_file, json.dumps(self.load, indent=1))
 
     def down(self, quiet=False, check=True):
         """Contenders and helpers (the sweep), then the daemons in reverse order, then a leftover sway
@@ -901,7 +931,7 @@ class Rig:
             down_hr = loadcheck.headroom(display_render_node() if st.get("gui") else None)
             down_hr["phase"] = "down"  # record only
             self.load = {"before": st["load_before"], "after": after, "headroom": kept + [down_hr]}
-            self.load_file.write_text(json.dumps(self.load, indent=1))
+            ownership.write_new(self.load_file, json.dumps(self.load, indent=1))
         daemons = {e["pid"] for e in st["procs"]}
         strays = [p for p in self.our_pids() if p not in daemons]
         if strays and not quiet:
@@ -912,7 +942,9 @@ class Rig:
                 kill_pids([e["pid"]])
         kill_pids(self.our_pids())
         kill_pids(self.sway_pids())
-        self.state_file.unlink(missing_ok=True)
+        ours = not self._not_ours()
+        if ours:
+            self.state_file.unlink(missing_ok=True)
         if self._own_rt():
             shutil.rmtree(self.rt, ignore_errors=True)
         left = len(self.our_pids()) + len(self.sway_pids())
@@ -920,7 +952,7 @@ class Rig:
         if not quiet:
             log(f"down ({left} processes left)")
         snap = self.scratch / "watch.json"
-        if snap.exists():
+        if ours and snap.exists():
             before = self._kept(snap)
             changed = [] if before is None else watch_diff(before, watch_snapshot(st.get("watch", []), self.home))
             snap.unlink()

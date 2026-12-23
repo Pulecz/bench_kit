@@ -73,6 +73,7 @@ REPLIES = [
 ]
 
 
+SAVED_MAX = 32  # saved cursors kept
 UNREAD_MAX = 1 << 16  # bytes of answers the program leaves unread, on top of the 14 to 21 KB the kernel holds (measured)
 PR_SET_PDEATHSIG = 1  # <linux/prctl.h>
 try:
@@ -126,6 +127,11 @@ class _Screen(pyte.Screen):
     def reset(self):
         super().reset()
         self.last_char = ""  # the last graphic character drawn, for REP
+
+    def save_cursor(self):
+        """`ESC 7`: pyte keeps every saved cursor until it is restored, XTerm the last one. A program that only saves filled the memory."""
+        super().save_cursor()
+        del self.savepoints[:-SAVED_MAX]
 
     def draw(self, data):
         start = 0

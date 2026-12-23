@@ -3,7 +3,8 @@
 """The parity verdict per metric (O-1, D-015): may the headless rig stand in for the owner's display?
 
     python -I tools/parity.py A1.csv -- B1.csv [-- A2.csv -- B2.csv ...] [--skip m,m] [--tolerance m=1e-10]
-                              [--capture cap:m1,m2] [--fit 'FIT BAR:m1,m2'] [--write DIR]
+                              [--capture cap:m1,m2] [--fit 'FIT BAR:m1,m2'] [--frame 'PERIOD:m1,m2']
+                              [--write DIR]
 
 Every `--` separates two sides, and the sides pair in turn: A1 -- B1 -- A2 -- B2 (several CSVs between two `--` pool
 runs into one side). Each pair is a twin: one chunk on the owner's display (A) and the same chunk, with identical
@@ -22,7 +23,8 @@ and counts as comparable. A screen time whose probe capture moved over 3 ms (`--
 D-025) is not comparable, nor is one whose contender's fit is under its bar (`--fit`, a `# fit:` header; D-133): a metric with
 only such rows is NOT COMPARABLE, never FAIL. Every row left out is named
 in the table's `excluded` column with its reason (bench_kit T-029, trust criterion C-3; 2026-10-13 a session claimed
-"no `cap ` row" because the table hid them): `cap ` A / B ms, `cap?`, `fit`, `fit?`, n<5 (grouped by condition), only A / only B,
+"no `cap ` row" because the table hid them): `cap ` A / B ms, `cap?`, `fit`, `fit?`, `bar?` (its bar
+stands in one side's file alone, D-170: the metric is NOT COMPARABLE), n<5 (grouped by condition), only A / only B,
 and MISSING for a contender x condition whose rows hold no value on either side (pqiv's `next_t_image` on 2026-10-13,
 dropped without a word before). `--write DIR` writes `parity.verdict.md` (the table, then every pair's compare in full)
 and `parity.json` ({metric: {status, n_a, n_b, flagged, excluded}}, what `report --parity` reads for the D-011 gate).
@@ -63,7 +65,7 @@ def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None):
     over all its rows: a run-0 row (`first-run`, n = 1) beside 15 warm runs must not read as n = 1, and a
     metric with 3 idle runs must show the 3 that kept it NOT COMPARABLE."""
     check_sides(pairs)
-    skip = set(skip) | disturb.NAMES | gpuload.NAMES | pagecache.NAMES  # the monitors' foreign load (D-026, D-029): the box's, not the rig's
+    skip = asked = set(skip) | disturb.NAMES | gpuload.NAMES | pagecache.NAMES  # the monitors' foreign load (D-026, D-029): the box's, not the rig's
     per = {}
     new = lambda: {"status": None, "n_a": None, "n_b": None, "rows": 0, "comparable": 0, "flagged": [], "excluded": [],  # noqa: E731
                    "_n": []}
@@ -73,11 +75,12 @@ def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None):
         cap = compare.header_capture(list(a_paths) + list(b_paths))
         for c, deps in compare.parse_capture(capture).items():
             cap.setdefault(c, set()).update(deps)
-        skip |= set(cap)  # a capture metric is the probe's own time: SKIP, like a rig-bound one
+        skip = skip | set(cap)  # a capture metric is the probe's own time: SKIP, like a rig-bound one
         frm = compare.parse_frame(frame)  # D-110
         frm = {**compare.header_frame(list(a_paths) + list(b_paths), frm), **frm}
         fits = compare.merge_fit(compare.header_fit(list(a_paths) + list(b_paths)), fit)
-        for r in compare.judge(a, b, skip, tolerance=tolerance, capture=cap, frame=frm, fit=fits):
+        alone = compare.one_sided(a_paths, b_paths, tolerance, capture, frame, fit)
+        for r in compare.judge(a, b, asked, tolerance=tolerance, capture=cap, frame=frm, fit=fits, alone=alone):
             m = per.setdefault(r["metric"], new())
             out = lambda reason, detail="": m["excluded"].append(  # noqa: E731
                 {"pair": i, "contender": r["contender"], "cond": r["cond"], "reason": reason, "detail": detail})
@@ -91,6 +94,8 @@ def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None):
             m["comparable"] += r["comparable"]
             if r["flagged"]:
                 m["flagged"].append(f"{r['contender']} {r['cond']} {r['ma']:.1f} -> {r['mb']:.1f} ({r['pct']:+.1f} %){compare.busy_text(r)}")
+            elif r["mark"] == "bar?":
+                out("bar?", compare.alone_text(r["alone"]))
             elif r["mark"] == "cap ":
                 out("cap", f"A {r['cap'][0]:.1f} / B {r['cap'][1]:.1f} ms")
             elif r["mark"] == "cap?":
@@ -117,7 +122,8 @@ def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None):
             m["n_a"], m["n_b"] = min(na for na, _ in judged), min(nb for _, nb in judged)
         elif ns:
             m["n_a"], m["n_b"] = max(na for _, na, _ in ns), max(nb for _, _, nb in ns)
-        m["status"] = ("SKIP" if metric in skip else "FAIL" if m["flagged"] else "PASS" if m["comparable"] else "NOT COMPARABLE")
+        unsaid = any(e["reason"] == "bar?" for e in m["excluded"])
+        m["status"] = ("SKIP" if metric in skip and not unsaid else "FAIL" if m["flagged"] else "PASS" if m["comparable"] and not unsaid else "NOT COMPARABLE")
     return per
 
 
@@ -173,7 +179,7 @@ def write(per, pairs, skip, texts, out_dir):
 @clean.verdict
 def main(argv):
     argv = list(argv)
-    skip, out_dir, tol, cap, fit = set(), None, None, None, None
+    skip, out_dir, tol, cap, fit, frame = set(), None, None, None, None, None
     if "--skip" in argv:
         i = argv.index("--skip")
         skip = set(argv[i + 1].split(",")) - {""}
@@ -189,6 +195,10 @@ def main(argv):
     if "--fit" in argv:
         i = argv.index("--fit")
         fit = argv[i + 1]
+        argv = argv[:i] + argv[i + 2:]
+    if "--frame" in argv:
+        i = argv.index("--frame")
+        frame = argv[i + 1]
         argv = argv[:i] + argv[i + 2:]
     if "--write" in argv:
         i = argv.index("--write")
@@ -209,11 +219,11 @@ def main(argv):
     for i, (a, b) in enumerate(pairs, 1):
         clean.tell(f"pair {i}: A {', '.join(Path(p).name for p in a)} -- B {', '.join(Path(p).name for p in b)}")
     try:
-        per = verdict(pairs, skip, tol, cap, fit=fit)
+        per = verdict(pairs, skip, tol, cap, frame, fit)
     except ValueError as e:
         clean.tell(f"refused: {e}")
         return 2
-    texts = [compare.report(a, b, skip=skip, tolerance=tol, capture=cap, fit=fit)["text"] for a, b in pairs]
+    texts = [compare.report(a, b, skip=skip, tolerance=tol, capture=cap, frame=frame, fit=fit)["text"] for a, b in pairs]
     clean.say(clean.lines(table(per)))
     clean.say()
     clean.tell(f"{status(per)} ({RULE})")

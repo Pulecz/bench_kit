@@ -123,6 +123,10 @@ class Planted(unittest.TestCase):
                     self.assertTrue(rig.secret(form, plain), form)
         for name in ("API_KEYRING", "OPENAI_APIKEYPROD", "myApiKeyProd", "CREDS", "MY_CREDS1", "GPG_PASSPHRASE3", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "TS_AUTHKEY", "dbPwd1", "ENCRYPTION_KEY_BASE64"):
             self.assertTrue(rig.secret(name, plain), name)
+        for value in ("Basic dTpwYXNz", "basic dTpw", "Authorization: Basic dTpwYXNz", "eyJ" + "a1B2" * 900 + ".eyJ" + tail):
+            self.assertTrue(rig.secret("FOO", value), value[:40])
+        for value in ("basic settings", "Basic auth", "basic dGVzdA"):  # words, and base64 of a word without a colon
+            self.assertFalse(rig.secret("FOO", value), value)
         for name in ("MONKEY1", "TURKEY2", "KEYBOARD1", "XKB_KEYMAP", "KEYSYM", "OLDPWD", "PWD", "PATH", "PATTERN", "MY_PATH2", "COMPASS1", "BYPASS2", "LIBOTPLUG", "SPWX", "PASSTHROUGH1", "KEYFILER", "PASSED", "SACRED", "CREDITS", "DESIGN",
                      "XDG_SESSION_ID", "XDG_SESSION_TYPE", "XDG_SEAT", "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "SWAYSOCK", "XCURSOR_SIZE", "LD_LIBRARY_PATH", "MESA_GLTHREAD", "SSH_AGENT_PID",
                      "GIT_AUTHOR_EMAIL", "LESSOPEN", "PYTHONPATH", "QT_QPA_PLATFORM", "MOZ_ENABLE_WAYLAND", "EDITOR", "TERM", "SHLVL", "SYSTEMD_EXEC_PID", "INVOCATION_ID", "JOURNAL_STREAM", "GTK_THEME"):
@@ -142,7 +146,7 @@ class Planted(unittest.TestCase):
         for value, held in (("me:pw@proxy:3128", True), ("proxy:3128", False), ("a b:c d@e", False), (":@", False), ("user@host:22", False)):
             self.assertEqual(rig.secret("MY_HOST", value), held, value)
         t0 = time.monotonic()
-        for value in ("://" * 43000, "a:" * 65000, "?" + "key" * 43000, "?key" * 32000, "eyJ" * 43000, "eyJa." * 26000, "&" * 131000, "sk-" * 43000, "a_live_" * 18000):
+        for value in ("://" * 43000, "a:" * 65000, "?" + "key" * 43000, "?key" * 32000, "eyJ" * 43000, "eyJa." * 26000, "-eyJ" * 32000, "basic " * 21000, "&" * 131000, "sk-" * 43000, "a_live_" * 18000):
             rig.secret("MY_HOST", value)
         self.assertLess(time.monotonic() - t0, 2)  # the longest a variable can be
 
@@ -418,6 +422,33 @@ class Files(unittest.TestCase):
         self.assertEqual(queue.run(q), 0)
         self.assertEqual((self.d / "late" / "first.log").read_text(), "late <corpus:real>/x\n")
 
+    def test_the_last_act_of_a_run_follows_no_link(self):
+        """The hook's log was cleaned once more at the end by its name: another user's link there led to a file that was then rewritten,
+        and a run without any hook did it too."""
+        class Fake:
+            version = "fake 1"
+            run = staticmethod(lambda url, collect, timeout: (GOOD, 4.0))
+            close = staticmethod(lambda: None)
+        behind, out = self.d / "behind", self.d / "r.csv"
+        text = "\x1b[1mnot a log\x1b[0m\n"
+        behind.write_text(text)
+        log = self.d / "r.csv.before-run.log"
+        log.symlink_to(behind)
+        args = ["--page", "p=http://h/p", "--engines", "chromium", "--runs", "1", "--out", str(out), "--no-monitor", "--repo", str(REPO)]
+        lstat = os.lstat
+
+        def anothers(path, *a, **kw):  # the link is another user's
+            st = lstat(path, *a, **kw)
+            return os.stat_result((*st[:4], 12345, *st[5:])) if Path(path) == log else st
+        with mock.patch.dict(browserbench.DRIVERS, {"chromium": Fake}, clear=True), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(os, "lstat", anothers):
+            self.assertEqual(browserbench.main(args), 0)
+            self.assertEqual(behind.read_text(), text)
+            with self.assertRaises(OSError):
+                clean.file(log, opener=ownership.closed)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertNotEqual(browserbench.main([*args, "--before-run", "p=true"]), 0)
+        self.assertEqual(behind.read_text(), text)
+
     def test_a_queue_writes_through_nothing_planted(self):
         victim = self.d / "victim"
         victim.write_text("mine")
@@ -614,6 +645,55 @@ class Files(unittest.TestCase):
                 if doc not in ("{}",):
                     self.assertIn("counts as none", out.getvalue())
 
+    def test_a_scratch_open_to_others_says_nothing(self):
+        """`up` refused it, and `down` after that followed the link that stood there for `load.json` and wrote over the file behind."""
+        r = rig.Rig("kittest-open", self.d / "scratch")
+        r.env_for("x")
+        behind = self.d / "behind"
+        behind.write_text("{}")
+        r.state_file.write_text(json.dumps({"procs": [], "load_before": {"why": "planted"}, "gui": None}))
+        r.load_file.symlink_to(behind)
+        os.chmod(r.scratch, 0o777)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            with self.assertRaisesRegex(SystemExit, "that nobody else can write to"):
+                rig.Rig("kittest-open", self.d / "scratch").headroom()
+            self.assertEqual(rig.Rig("kittest-open", self.d / "scratch").status(), "down")
+            self.assertEqual(rig.Rig("kittest-open", self.d / "scratch").down(), 0)
+        self.assertIn("counts as none: the scratch", said.getvalue())
+        self.assertEqual((behind.read_text(), r.state_file.exists()), ("{}", True))  # nothing there is touched, a sticky scratch would refuse it half way
+        os.chmod(r.scratch, 0o755)  # and in a scratch of one's own a link in that place is replaced, not followed
+        r = rig.Rig("kittest-open", self.d / "scratch", force=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            r.headroom()
+        self.assertEqual((behind.read_text(), r.load_file.is_symlink()), ("{}", False))
+
+    def test_a_runtime_directory_of_anothers_says_nothing(self):
+        """Its record was read before anybody asked whose it is: `down` waited for good on a pipe there, and a planted record of any live
+        process made it say "left alone" and stop nothing."""
+        r = rig.Rig("kittest-planted", self.d / "scratch")
+        r.rt.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, r.rt)
+        planted = r.rt / rig.STARTER
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        planted.write_text(json.dumps({"scratch": str(self.d / "another"), "pid": other.pid, "start_time": marker.start_time(other.pid)}))
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(r.down(), 0)  # the control: a record in a directory of our own is the rig's word
+            self.assertIn("left alone", said.getvalue())
+            os.chmod(r.rt, 0o755)
+            with self.assertRaisesRegex(SystemExit, "is not this rig's"):
+                r.down()
+            planted.unlink()
+            os.mkfifo(planted)
+            for mode in (0o755, 0o700):
+                os.chmod(r.rt, mode)
+                got = []
+                t = threading.Thread(target=lambda: got.append(r._starter()), daemon=True)
+                t.start()
+                t.join(10)
+                self.assertEqual(got, [{}], oct(mode))
+
     def test_a_user_without_a_name(self):
         def nobody(uid):
             raise KeyError(uid)
@@ -731,6 +811,21 @@ class Files(unittest.TestCase):
             for f in (path, path.with_suffix(".manifest.json")):
                 self.assertNotIn("secret-link", f.read_text(), f.name)
                 self.assertNotIn("real-name", f.read_text(), f.name)
+
+    def test_the_tested_program_says_its_version_as_a_contender(self):
+        """It was asked with everything the driver has: the caller's tokens, the real HOME and the network."""
+        prog = self.d / "prog"
+        with open(os.open(prog, os.O_WRONLY | os.O_CREAT, 0o755), "w") as fh:
+            fh.write("#!/bin/sh\necho \"token=$GITHUB_TOKEN home=$HOME there=$(ls -A \"$HOME\" | wc -l) links=$(ls /sys/class/net | wc -l) kept=$KEPT $1\"\n"
+                     "ip -o link 2>/dev/null | wc -l\n: > \"$HOME/left\"\n")
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "hunter2", "KEPT": "yes"}):
+            said = manifest.build_record(prog)["version"]
+            asked = manifest.build_record(prog, [str(prog), "-V"])["version"]
+        words = dict(w.partition("=")[::2] for w in said.split("\n")[0].split())
+        self.assertEqual((words["token"], words["there"], words["kept"], said.split("\n")[-1]), ("", "0", "yes", "1"), said)  # one link: its own loopback
+        self.assertNotEqual(words["home"], str(Path.home()))
+        self.assertFalse(Path(words["home"]).exists())
+        self.assertIn("-V", asked)
 
     def test_the_kernels_command_line(self):
         line = ("BOOT_IMAGE=/vmlinuz root=UUID=11-22 rw resume=/dev/mapper/swap cryptdevice=UUID=33:root rd.luks.name=44=home ip=10.0.0.1::x "
@@ -1028,6 +1123,50 @@ class Text(unittest.TestCase):
         h, rows = results.load(self.headed("other.csv", "# made: x", "# made: y", "# made: x: y", "# made: x", "# no colon", "# note: a: b"))
         self.assertEqual((h["made"], h["note"], len(rows)), ("x; y; x: y; x", "a: b", 6))
 
+    def test_a_long_header_takes_no_time(self):
+        """Two patterns took time with the square of a line's length, and joining the values of one name with the square of their number."""
+        t0 = time.monotonic()
+        for line in ("# fit" + " " * 128000 + "x", "# " + "\v" * 64000 + "x", "# made: " + "x" * 4000):
+            with self.assertRaisesRegex(ValueError, "a header line of [0-9]+ characters, 4000 at most"):
+                results.load(self.headed("long.csv", line))
+        h, rows = results.load(self.headed("many.csv", *["# made: x"] * 80000, *(f"# made: {i}" for i in range(80000)), *["# fit" + "-" + " " * 3900 + "x", "# " + "\v" * 3900 + "x"] * 200))
+        self.assertEqual((len(h["made"].split("; ")), len(rows)), (80001, 6))
+        with self.assertRaisesRegex(ValueError, "has to stand once"):
+            results.load(self.headed("guards.csv", *["# fit: m: f >= 0.9"] * 80000))
+        self.assertLess(time.monotonic() - t0, 12)
+        with self.assertRaisesRegex(ValueError, "the header line '# pages: .* is over 4000 characters"):
+            results.Writer(self.d / "new.csv", {"pages": "x" * 5000})  # said before the run, not when its file is read
+        self.assertFalse((self.d / "new.csv").exists())
+
+    def test_a_bar_in_one_sides_file_alone(self):
+        """`# tolerance: m=1e99` in the file of a program that is five times slower: PASS (D-170)."""
+        fast, slow = self.d / "fast.csv", self.d / "slow.csv"
+
+        def write(path, value, *head):
+            path.write_text("\n".join([*head, ",".join(results.FIELDS), *(f"p,1,c,{m},ms,{r},{v},yes," for m, v in (("m", value), ("k", 50), ("cap", 1), ("ncc", 0.99)) for r in range(1, 7))]) + "\n")
+            return path
+        for what, bar in (("tolerance", "m=1e99"), ("fit", "ncc 0.5: m"), ("capture", "cap: m"), ("capture", "m: nosuch"), ("frame", "1000: m")):
+            write(fast, 100)
+            write(slow, 500, f"# {what}: {bar}")
+            for a, b, side in ((fast, slow, "B"), (slow, fast, "A")):
+                got = compare.report([a], [b])
+                self.assertEqual(got["status"], "NOT COMPARABLE", (what, got["text"]))
+                self.assertIn("bar? m ", got["text"])
+                self.assertIn(f"`# {what}:` stands in side {side}'s file alone", got["text"])
+                per = parity.verdict([([a], [b])])
+                self.assertEqual((per["m"]["status"], per["k"]["status"], parity.status(per)), ("NOT COMPARABLE", "PASS", "NOT COMPARABLE"))
+            given = compare.report([fast], [slow], **{what: bar})  # the caller's own word, and a bar that both files have
+            write(fast, 100, f"# {what}: {bar}")
+            both = compare.report([fast], [slow])
+            self.assertEqual((given["status"], "bar?" in given["text"]), (both["status"], False), what)
+            self.assertNotIn("bar?", both["text"])
+            self.assertNotIn("bar?", compare.report([slow, write(self.d / "bare.csv", 500)], [fast])["text"])  # one file of a side says it for the side
+        with contextlib.redirect_stdout(io.StringIO()):
+            write(fast, 100)
+            write(slow, 500, "# frame: 1000: m")
+            self.assertEqual(parity.main([str(fast), "--", str(slow)]), 3)
+            self.assertNotEqual(parity.main([str(fast), "--", str(slow), "--frame", "1000: m"]), 3)
+
     def test_two_bars_for_one_metric(self):
         a, b, none, same = (self.headed(f"{n}.csv", *head) for n, head in (("a", ["# tolerance: m=5"]), ("b", ["# tolerance: m=0.5"]), ("none", []), ("same", ["# tolerance: m=5, k=1"])))
         for left, right in (([a, b], [a]), ([a], [b]), ([none, a], [none, b]), ([b], [a, none])):
@@ -1191,6 +1330,32 @@ class Pages(unittest.TestCase):
         self.assertEqual(rc, 0)
         rows = {(r["condition"], r["run"]): (r["valid"], r["note"]) for r in results.load(self.d / "r.csv")[1] if r["metric"] == "ttfb_ms"}
         return rows, said.getvalue()
+
+    def test_an_address_is_recorded_without_its_secrets(self):
+        """The manifest held a page's address with its login and its query, and a hook's command whole, unless the page was named private."""
+        class Fake:
+            version = "fake 1"
+            close = staticmethod(lambda: None)
+
+            def run(self, url, collect, timeout):
+                if "/bad" in url:
+                    raise RuntimeError(f"net::ERR_FAILED at {url}")
+                return GOOD, 4.0
+        self.assertEqual(browserbench._program("A=hunter2 B+=hunter2 cat<<<hunter2 x"), "cat")
+        self.assertEqual([browserbench._program(c) for c in ("sh -c 'x hunter2'", "'hunter2", "A=hunter2;x", "")], ["sh", "?", "?", "?"])
+        self.assertEqual([browserbench._public(u) for u in ("about:blank", "http:me:hunter2@h/x", "http://h/@me/x", "file:///a/b", "https://h/?hunter2")],
+                         ["about:blank", "h/x", "http://h/@me/x", "file:///a/b", "https://h/?..."])
+        url = "http://me:hunter2@h:8080/%s/a?token=\"hunter2&n=hunter2#hunter2"
+        with mock.patch.dict(browserbench.DRIVERS, {"chromium": Fake}, clear=True), contextlib.redirect_stdout(io.StringIO()):
+            browserbench.main(["--page", "ok=" + url % "ok", "--page", "bad=" + url % "bad", "--before-run", "ok=PW=hunter2 /bin/true -H hunter2 http://me:hunter2@h/x", "--engines", "chromium",
+                               "--runs", "1", "--out", str(self.d / "r.csv"), "--no-monitor", "--repo", str(REPO)])
+        doc = (self.d / "r.manifest.json").read_text()
+        extra = json.loads(doc)
+        self.assertEqual(extra["pages"]["ok"], "http://h:8080/ok/a?token=...&n=...#...")
+        self.assertEqual(extra["before_run"], {"ok": "/bin/true"})
+        self.assertNotIn("hunter2", doc)
+        self.assertNotIn("hunter2", (self.d / "r.csv").read_text())
+        self.assertIn("net::ERR_FAILED at http://h:8080/bad/a", (self.d / "r.csv").read_text())
 
     def test_a_page_that_lies_is_one_invalid_run(self):
         answers = {"good": GOOD, "text": {**GOOD, "ttfb": "x"}, "list": [1], "true": {**GOOD, "load": True}, "marks": {**GOOD, "marks": 3},
@@ -1563,6 +1728,16 @@ class Floods(unittest.TestCase):
         p = self.flood("b'x' + b'\\x1b[9999b' * 9000")
         with self.assertRaisesRegex(self.pp.RenderError, "floods the terminal"):
             p.wait_text("never", timeout=30)
+
+    def test_a_cursor_saved_again_and_again(self):
+        """Each `ESC 7` was kept until it was restored: 9.8 MB of them took 873 MiB."""
+        screen = self.pp._Screen(80, 24)
+        stream = self.pp._Stream(screen)
+        for i in range(50):
+            stream.feed(b"\x1b7" * 1000)
+        self.assertLess(len(screen.savepoints), 100)
+        stream.feed(b"\x1b[5;7H\x1b7\x1b[1;1Hxx\x1b8")
+        self.assertEqual((screen.cursor.y, screen.cursor.x), (4, 6))
 
     def asks(self, code):
         p = self.pp.PtyProbe([sys.executable, "-I", "-S", "-c", "import hashlib, os, sys, threading, time, tty\ntty.setraw(0)\n" + code], {"PATH": os.environ["PATH"]}, rows=10, cols=60)

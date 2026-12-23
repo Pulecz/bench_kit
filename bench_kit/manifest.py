@@ -31,21 +31,29 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
-from . import clean, gitread, procfs
+from . import clean, gitread, procfs, rig
 from . import labels as label_map
 from .probes import thermal
 
 
 
-def _run(argv):
+def _run(argv, env=None):
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20)
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"? ({e.__class__.__name__})"
     return r.stdout.strip() if r.returncode == 0 else f"? (exit {r.returncode})"
+
+
+def _version(argv):
+    """What the tested program says of itself. It is started as a contender is: no credential of the caller's, a HOME of its own that
+    is empty and goes after it, no network."""
+    with tempfile.TemporaryDirectory(prefix="bench-kit-version-", ignore_cleanup_errors=True) as home:
+        return _run(rig.NO_NET + [str(a) for a in argv], env={**rig.passed(os.environ)[0], "HOME": home})
 
 
 def _read(path, default="?"):
@@ -313,7 +321,7 @@ def build_record(binary, version_argv=None):
     p = Path(binary)
     return {"binary": str(binary), "binary_sha256": _sha256(binary),
             "binary_mtime": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(p.stat().st_mtime)) if p.exists() else "?",
-            "version": _run(version_argv or [str(binary), "--version"]), "package": owning_package(binary),
+            "version": _version(version_argv or [str(binary), "--version"]), "package": owning_package(binary),
             "compilers": compilers(binary)}
 
 

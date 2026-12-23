@@ -52,6 +52,8 @@ differences, marked when the two differ; the compare still runs (D-079). Options
   exact test (two-sided), flagged at p < 0.05; marked `frm ` when neither flags, its line showing the groups and
   the shares. At n = 5 a side moved 5 of 5 runs a frame flags (p 0.008); 4 of 5 does not (p 0.21). More than two
   frames: `frm?`, shown, not comparable.
+A `# tolerance:`, `# capture:`, `# fit:` or `# frame:` line that stands in the files of one side only judges nothing (D-170): its rows
+are marked `bar?`, and the whole is NOT COMPARABLE unless a row flags or the option of that name gives the bar.
 Where both sides have n >= 9 (blik runs 15 a chunk), a statistical row's line ends with a two-sided Mann-Whitney
 `p` (exact; `p~` the normal approximation when values tie), as Google Benchmark's compare.py shows it: a second
 opinion beside the bar, never deciding (D-027: D-009 stays the rule).
@@ -324,6 +326,22 @@ def header_capture(paths):
     return out
 
 
+def one_sided(a_paths, b_paths, tolerance=None, capture=None, frame=None, fit=None):
+    """{metric: (guard line, "A" or "B")}: the bars that stand in the files of one side only and are not the caller's own (D-170).
+    Whoever made that side's file would say how the other is judged: a wide tolerance passes anything, a fit, a capture or a frame
+    takes a row out."""
+    def named(spec):  # the capture metric too: it is never flagged itself
+        cap = parse_capture(spec)
+        return set(cap).union(*cap.values())
+    read = {"tolerance": parse_tolerance, "capture": named, "frame": parse_frame, "fit": parse_fit}
+    own = {"tolerance": tolerance, "capture": capture, "frame": frame, "fit": fit}
+    sides = []
+    for paths in (a_paths, b_paths):
+        heads = [results.load(p)[0] for p in paths]
+        sides.append({g: {m for h in heads for m in f(h.get(g, ""))} for g, f in read.items()})
+    return {m: (g, "A" if m in sides[0][g] else "B") for g, f in read.items() for m in (sides[0][g] ^ sides[1][g]) - set(f(own[g]))}
+
+
 def u_counts(n1, n2):
     """How many orderings of n1 + n2 distinct values give each U = 0..n1*n2: the coefficients of the Gaussian
     binomial [n1 + n2 choose n1], built one factor (1 - q^(n2 + i)) / (1 - q^i) at a time, exact integers."""
@@ -426,7 +444,7 @@ def _moved(va, vb, floor):
     return over(abs(mb - ma), max(abs(ma) * PCT / 100, floor), ma, mb), over(abs(mb - ma), max(iqa, iqb), ma, mb, *va, *vb)
 
 
-def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=None, fit=None):
+def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=None, fit=None, alone=None):
     """Every row of two `load_side` results under D-009 / D-013 / D-019, as data: {metric, contender, cond, va,
     vb, det, tol, skipped, enough, comparable, flagged, mark} plus ma / iqa / pa / mb / iqb / pb / d / pct when
     both sides have values, `busy` = ((runs over the bar, runs read) or None for A, the same for B) where a run had other work
@@ -441,6 +459,7 @@ def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=N
     side, `fit?` when a side lacks it, and adds `fit` = {metric, bar, a, b}; it comes before the capture.
     `frame` ({metric: period ms}, D-110) judges a screen time that falls on values a display frame apart by its
     groups and their shares (`frm `, `frm?`; the row's `frame` holds them).
+    `alone` (`one_sided`, D-170): a metric whose bar stands in one side's file only is not judged, `bar?`.
     `mark` is what the text shows: FLAG, `iqr ` (over the bar, inside the spread), skip, `det `, `tol `, `fit `, `fit?`, `cap `,
     `cap?`, `frm `, `frm?`, `n<5`, four spaces (comparable, no flag), `only A` / `only B`."""
     da, ua = a[0], (a[3] if len(a) > 3 else {})
@@ -452,7 +471,9 @@ def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=N
     cap_map = parse_capture(capture)
     frm, fits = parse_frame(frame), parse_fit(fit)
     # the capture time is the instrument's, the foreign cores the box's (D-026): shown, never flagged
-    skip = set(skip) | set(cap_map) | disturb.NAMES | gpuload.NAMES | pagecache.NAMES
+    skip = set(skip) | disturb.NAMES | gpuload.NAMES | pagecache.NAMES
+    alone = {m: g for m, g in (alone or {}).items() if m not in skip}
+    skip |= set(cap_map)
     dep = {m: cap for cap, ms in cap_map.items() for m in ms}
     rows = []
     busy_a, busy_b = disturb.busy_runs(da), disturb.busy_runs(db)
@@ -474,6 +495,9 @@ def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=N
             d = mb - ma
             pct = d / ma * 100 if ma else 0.0
             r.update(ma=ma, iqa=iqa, pa=pa, mb=mb, iqb=iqb, pb=pb, d=d, pct=pct)
+            if metric in alone:
+                r.update(alone=alone[metric], mark="bar?")
+                continue
             if (guard := fit_for(fits, metric, cond)):
                 name, bar = guard
                 fa, fb = (statistics.median(v) if v else None for v in (da.get(name, {}).get(key), db.get(name, {}).get(key)))
@@ -529,11 +553,11 @@ def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=N
     return rows
 
 
-def compare(a, b, controls, skip=(), deterministic=(), informal=False, tolerance=None, capture=None, frame=None, fit=None):
+def compare(a, b, controls, skip=(), deterministic=(), informal=False, tolerance=None, capture=None, frame=None, fit=None, alone=None):
     """(lines, invalid lines, control lines, flagged, comparable rows) of two `load_side` results."""
     ia, ib = a[1], b[1]
     lines, flagged, comparable, drift = [], 0, 0, {}
-    for r in judge(a, b, skip, deterministic, tolerance, capture, frame, fit):
+    for r in judge(a, b, skip, deterministic, tolerance, capture, frame, fit, alone):
         metric, viewer, cond, mark = r["metric"], r["contender"], r["cond"], r["mark"]
         if mark in ("only A", "only B"):
             lines.append(f"  {metric:18} {viewer:9} {cond:12} only on side {mark[-1]}")
@@ -546,6 +570,10 @@ def compare(a, b, controls, skip=(), deterministic=(), informal=False, tolerance
             continue
         flagged += r["flagged"]
         comparable += r["comparable"]
+        if mark == "bar?":
+            lines.append(f"{mark} {metric:18} {viewer:9} {cond:12} A {ma:14.10g} (n {len(va):2}) B {mb:14.10g} (n {len(vb):2})  {pct:+6.1f} % "
+                         f"({alone_text(r['alone'])})")
+            continue
         if r["tol"]:
             lines.append(f"{mark} {metric:18} {viewer:9} {cond:12} A {ma:14.10g} (n {len(va):2}) B {mb:14.10g} (n {len(vb):2})  "
                          f"{d:+.3g} (tolerance {tolerance_text(*r['tol'])}: every value within it of every other){busy_text(r)}")
@@ -567,6 +595,10 @@ def compare(a, b, controls, skip=(), deterministic=(), informal=False, tolerance
     inv = [f"  invalid rows: {k} A {ia.get(k, 0)} B {ib.get(k, 0)}" for k in sorted(set(ia) | set(ib))]
     ctl = [f"  control drift {m}: " + ", ".join(f"{p:+.1f} %" for p in ps) for m, ps in sorted(drift.items())]
     return lines, inv, ctl, flagged, comparable
+
+
+def alone_text(alone):
+    return f"`# {alone[0]}:` stands in side {alone[1]}'s file alone: not judged; `--{alone[0]}` says that it holds"
 
 
 def busy_text(r):
@@ -754,8 +786,10 @@ def report(a_paths, b_paths, controls=(), skip=(), deterministic=(), informal=Fa
     fits = merge_fit(header_fit(list(a_paths) + list(b_paths)), fit)
     own = parse_tolerance(tolerance)
     a, b = load_side(a_paths, own), load_side(b_paths, own)
-    lines, inv, ctl, flagged, comparable = compare(a, b, controls, skip, deterministic, informal, tolerance, cap, frm, fits)
-    status = "INFORMAL" if informal else ("FAIL" if flagged else ("PASS" if comparable else "NOT COMPARABLE"))
+    alone = one_sided(a_paths, b_paths, tolerance, capture, frame, fit)
+    lines, inv, ctl, flagged, comparable = compare(a, b, controls, skip, deterministic, informal, tolerance, cap, frm, fits, alone)
+    unsaid = any(line.startswith("bar?") for line in lines)
+    status = "INFORMAL" if informal else "FAIL" if flagged else "PASS" if comparable and not unsaid else "NOT COMPARABLE"
     out = [f"A: {clean.line(', '.join(Path(p).name for p in a_paths))}", f"B: {clean.line(', '.join(Path(p).name for p in b_paths))}",
            ("informal: medians with each side's min-max, nothing flagged (D-013)" if informal else
             f"threshold: over max({PCT:.0f} %, {MS:.0f} ms) for ms metrics, {PCT:.0f} % otherwise, AND over the larger IQR "
@@ -779,7 +813,7 @@ def report(a_paths, b_paths, controls=(), skip=(), deterministic=(), informal=Fa
     if any("(busy: " in line for line in lines):
         out += ["", f"busy runs: {disturb.BUSY_WHY}"]
     rows = sum(1 for line in lines if "only on side" not in line)
-    power = "" if informal else power_line(judge(a, b, skip, deterministic, tolerance, cap, frm, fits))
+    power = "" if informal else power_line(judge(a, b, skip, deterministic, tolerance, cap, frm, fits, alone))
     out += ["", f"{comparable} of {rows} rows comparable (n >= {MIN_N} both sides)"] + ([power.strip()] if power else [])
     out += [f"{flagged} flagged -> {status}"]
     if differ:

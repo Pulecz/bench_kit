@@ -11,7 +11,7 @@ reported under its own condition, never mixed with the warm ones.
 import csv
 import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from . import clean
@@ -28,13 +28,15 @@ def _plain(v):
 
 GUARDS = ("tolerance", "deterministic", "fit", "capture", "frame")  # the header lines that say how a metric is judged
 GUARD = re.compile(rf"[#\s]*(?:{'|'.join(GUARDS)})s?\s*(?:[:=]|\s[^:]*=|$)", re.I)  # `# tolerance of the box: ...` is none
-BREAK = re.compile("[\v\f\x1c-\x1e\x85\u2028\u2029](?=\\s*#)")  # an editor shows a line of its own there, a file does not have one
+BREAK = re.compile("[\v\f\x1c-\x1e\x85\u2028\u2029](?=[^\\S\v\f\x1c-\x1e\x85\u2028\u2029]*#)")  # an editor shows a line of its own there, a file does not have one
+
+HEADER_MAX = 4000  # characters in a header line; the longest in 1422 files of the projects has 329
 
 
 def load(path):
     """(header, rows) of a results CSV. A guard has to stand once above the rows, as `# name: ...` in small letters. Every line that
     begins with a guard's name in some other form (capitals, a plural, `=` for the colon) is an error, for it guards nothing. Of
-    another name given twice both values are kept."""
+    another name given twice both values are kept. A header line longer than `HEADER_MAX` is an error, before anything searches it."""
     header, rows, guards, wrong = {}, [], [], []
 
     def data(fh):
@@ -47,13 +49,15 @@ def load(path):
                 above = False
                 yield line
                 continue
+            if len(line) > HEADER_MAX:
+                raise ValueError(f"{Path(path).name}: a header line of {len(line)} characters, {HEADER_MAX} at most")
             for part in BREAK.split(text):
                 k, colon, v = part.strip()[1:].partition(":")
                 k, v = _plain(k).strip(), _plain(v).strip()
-                if GUARD.match("".join(c for c in unicodedata.normalize("NFKC", _plain(part).strip()) if c.isprintable() and unicodedata.category(c) != "Cf")):
+                if GUARD.match("".join(c for c in " ".join(unicodedata.normalize("NFKC", _plain(part)).split()) if c.isprintable() and unicodedata.category(c) != "Cf")):
                     (guards if above and colon and k in GUARDS else wrong).append(k)
-                if above and colon:
-                    header[k] = v if header.get(k, v) == v else f"{header[k]}; {v}"
+                if above and colon and header.setdefault(k, []) != [v]:
+                    header[k].append(v)
 
     with open(path, newline="", encoding="utf-8-sig") as fh:  # a table program puts a mark in front, and the first line was lost
         for r in csv.DictReader(data(fh)):
@@ -61,7 +65,8 @@ def load(path):
             if "contender" not in r and "viewer" in r:
                 r["contender"] = r["viewer"]
             rows.append(r)
-    if lost := sorted({g for g in guards if guards.count(g) > 1}.union(wrong)):
+    header = {k: "; ".join(vs) for k, vs in header.items()}
+    if lost := sorted({g for g, n in Counter(guards).items() if n > 1}.union(wrong)):
         raise ValueError(f"{Path(path).name}: `# {lost[0]}:` has to stand once, in small letters, above the rows: another one would be lost, "
                          f"and its metrics judged by the general bar")
     return header, rows
@@ -103,10 +108,11 @@ class Writer:
     def __init__(self, path, header=None, redact=None):
         new = not path.exists()
         self.pairs = clean.pairs(redact)
+        lines = [f"# {k}: {self._clean(v)}\n" for k, v in (header or {}).items()] if new else []
+        if long := [line[:40] for line in lines if len(line) > HEADER_MAX]:  # `load` would refuse the finished file
+            raise ValueError(f"the header line {long[0]!r}... is over {HEADER_MAX} characters")
         self.fh = open(path, "a", newline="")
-        if new:
-            for k, v in (header or {}).items():
-                self.fh.write(f"# {k}: {self._clean(v)}\n")
+        self.fh.writelines(lines)
         self.w = csv.DictWriter(self.fh, fieldnames=FIELDS, extrasaction="ignore")
         if new:
             self.w.writeheader()

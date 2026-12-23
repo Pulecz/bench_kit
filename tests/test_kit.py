@@ -376,9 +376,10 @@ class Compare(unittest.TestCase):
             self.assertTrue(compare.within([e], [e + 4e-12], "abs", 1e-10))
             self.assertFalse(compare.within([13.698], [13.80], "rel", 0.005))
             self.assertEqual(compare.parse_tolerance("a=1e-10, b=0.5%"), {"a": ("abs", 1e-10), "b": ("rel", 0.005)})
-            # the same through a CSV header line, and on the CLI
-            (d / "h.csv").write_text("# tolerance: final_energy=1e-10\n" + (d / "c.csv").read_text())
-            self.assertEqual(compare.report([str(d / "a.csv")], [str(d / "h.csv")])["flagged"], 1)
+            # the same through a header line of both CSVs (in one alone it judges nothing, D-170), and on the CLI
+            for name in "ac":
+                (d / f"h{name}.csv").write_text("# tolerance: final_energy=1e-10\n" + (d / f"{name}.csv").read_text())
+            self.assertEqual(compare.report([str(d / "ha.csv")], [str(d / "hc.csv")])["flagged"], 1)
             self.assertEqual(compare.main([str(d / "a.csv"), "--", str(d / "c.csv"), "--tolerance", "final_energy=1e-9"]), 0)
             self.assertEqual(compare.main([str(d / "a.csv"), "--", str(d / "c.csv"), "--tolerance", "final_energy=1e-10"]), 1)
             # a matrix compare chunk with the key
