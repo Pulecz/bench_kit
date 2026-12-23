@@ -20,6 +20,7 @@ def tearDownModule():
 
 def csv(path, rows, head=""):
     """rows: {(contender, metric, unit): values}"""
+    path.with_suffix(".manifest.json").write_text('{"kind": "cli"}')  # says what was measured
     path.write_text(head + HEAD + "".join(f"{c},1,warm,{m},{u},{i},{v},yes,\n" for (c, m, u), vs in rows.items() for i, v in enumerate(vs)))
     return str(path)
 
@@ -106,6 +107,7 @@ SCOPED = "open_ncc_fit 0.95: open_t_image: warm"
 
 def csv_cond(path, rows, head=""):
     """rows: {(contender, condition, metric, unit): values}"""
+    path.with_suffix(".manifest.json").write_text('{"kind": "cli"}')  # says what was measured
     path.write_text(head + HEAD + "".join(f"{c},1,{k},{m},{u},{i},{v},yes,\n" for (c, k, m, u), vs in rows.items()
                                           for i, v in enumerate(vs)))
     return str(path)

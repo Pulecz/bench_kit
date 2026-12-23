@@ -13,13 +13,17 @@ them, on every box the same.
 - `VK_LAYER_MESA_device_select` stays: it is the driver's own part, and `MESA_VK_DEVICE_SELECT` needs it.
 - The directories are the loader's, read from the contender's own environment: its fresh HOME hides the owner's
   `~/.local/share/vulkan`, so a layer there (Steam's) is neither loaded nor listed.
+- A switch is a name a manifest's author chose, and any package or any variable of the caller's can bring a manifest. Only a
+  name made for the job is set (`SWITCH`); another one (HOME, LD_PRELOAD) is refused and named, and its layer stays on.
 - A bench that measures a layer takes its variable out of the environment again: `record["off"]` names it.
 """
 import json
+import re
 from pathlib import Path
 
 KEEP = ("VK_LAYER_MESA_device_select",)
 SUB = "vulkan/implicit_layer.d"
+SWITCH = re.compile(r"(?=[A-Za-z0-9_]*DISABLE|NO)[A-Z][A-Za-z0-9_]*")  # DISABLE_X, SOME_LAYER_DISABLE, NODEVICE_SELECT
 
 
 def dirs(env):
@@ -52,14 +56,16 @@ def layers(env):
 
 
 def off(env):
-    """(the variables to add to `env`, the record: {"off": {layer: its variables}, "kept": [...], "skipped by the
-    loader": [...], "unreadable": [...]}, the last two only when there are any)."""
+    """(the variables to add to `env`, the record: {"off": {layer: its variables}, "kept": [...], "switch refused":
+    {layer: its variables}, "skipped by the loader": [...], "unreadable": [...]}, the last three only when there are any)."""
     found, unreadable = layers(env)
     more, rec = {}, {"off": {}, "kept": sorted({n for n, _ in found if n in KEEP})}
     for name, switch in found:
         if name in KEEP:
             continue
-        if switch:
+        if any(not SWITCH.fullmatch(k) or "\0" in v for k, v in switch.items()):
+            rec.setdefault("switch refused", {})[name] = " ".join(switch)
+        elif switch:
             more.update(switch)
             rec["off"][name] = " ".join(f"{k}={v}" for k, v in switch.items())
         else:

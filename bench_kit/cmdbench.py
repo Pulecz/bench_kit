@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import labels as label_map
-from . import manifest, marker, pagecache, results
+from . import clean, manifest, marker, pagecache, results
 from . import sweep as _sweep
 from .probes import cmd, disturb
 
@@ -58,7 +58,7 @@ class Contender:
 
 
 def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=False, env=None, header=None,
-        log=print, sweep=None, monitor=True, floor_n=10, cpus=None, cache=None, labels=None, **static_kw):
+        log=clean.say, sweep=None, monitor=True, floor_n=10, cpus=None, cache=None, labels=None, **static_kw):
     """Runs 1..runs (0..runs with `first`: run 0 is reported as `<label>-first`) of every contender,
     round-robin. Each launch gets a fresh work dir under `scratch` (default: beside the CSV). `sweep`: the
     space the contenders came from (`sweep.contenders`), recorded in the manifest as `sweep` (D-018). `monitor`:
@@ -68,7 +68,7 @@ def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=Fal
     `manifest.write`'s, the label map's labels for the names in the manifest and the package list (D-163).
     `static_kw` goes to `manifest.static`; its `extra` joins the `corpus`, `sweep` and `contender_env` fields cmdbench
     writes (a key named like one of them exits). Returns the CSV path."""
-    corpus = Path(corpus).resolve()
+    given, corpus = Path(corpus), Path(corpus).resolve()
     if not corpus.is_dir():
         raise SystemExit(f"cmdbench: corpus {corpus} is not a directory")
     clash = sorted(set(static_kw.get("extra") or {}) & {"corpus", "sweep", "contender_env"})
@@ -77,6 +77,12 @@ def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=Fal
     if cache not in (None, "cold", "warm"):
         raise SystemExit(f"cmdbench: cache {cache!r} is not None, \"cold\" or \"warm\"")
     label_map.pick(labels)  # a wrong value stops here, not after the runs
+    bad = [c.id for c in contenders if not c.id or "/" in c.id or "\0" in c.id]
+    if bad:  # each id names a work dir that is deleted after its launch
+        raise SystemExit(f"cmdbench: contender id(s) {', '.join(map(repr, bad))}: an id names a directory, so it holds no '/'")
+    # every form of the path the record could hold: resolved, with its links, and as typed
+    hidden = {str(corpus), os.path.abspath(given)} | ({str(given)} if "/" in str(given).strip("./") else set())
+    static_kw["redact"] = {**(static_kw.get("redact") or {}), **{p: f"corpus:{label}" for p in hidden}}
     csv_path = Path(csv_path)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     scratch = Path(scratch or csv_path.parent / "cmdbench-work").resolve()
@@ -105,7 +111,6 @@ def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=Fal
 def _run(contenders, corpus, label, runs, csv_path, repo, scratch, first, env, head, files, log, sweep, static_kw, mon,
          cache, labels):
     m_start = manifest.capture("start")
-    static_kw["redact"] = {**(static_kw.get("redact") or {}), str(corpus): f"corpus:{label}"}
     # the caller's own manifest fields join the two cmdbench writes (archive_tool handoff 2026-10-31, item 1)
     extra = {"corpus": {"label": label, "bytes": head["corpus_bytes"], "files": len(files)},
              **({"sweep": _sweep.record(sweep)} if sweep else {})}
@@ -118,6 +123,7 @@ def _run(contenders, corpus, label, runs, csv_path, repo, scratch, first, env, h
                                            contenders={c.id: c.version for c in contenders}, extra=extra,
                                            **static_kw)
     w = results.Writer(csv_path, head, redact=static_kw["redact"])
+    pp = clean.pairs(static_kw["redact"])
     try:
         if mon:
             mon.start()
@@ -156,7 +162,7 @@ def _run(contenders, corpus, label, runs, csv_path, repo, scratch, first, env, h
                 for metric, (value, unit) in vals.items():
                     w.row(contender=c.id, version=c.version, condition=cond, metric=metric, unit=unit, run=r,
                           value=value, valid="yes" if ok else "no", note=note)
-                log(f"cmdbench: run {r} {c.id}: " + (f"{res.wall_s:.2f} s, cpu {res.cpu_pct:.0f} %" if ok else f"INVALID: {note}")
+                log(f"cmdbench: run {r} {c.id}: " + (f"{res.wall_s:.2f} s, cpu {res.cpu_pct:.0f} %" if ok else f"INVALID: {clean.text(note, pp)}")
                     + (f", {disturb.text(foreign)}" if foreign else ""))
                 shutil.rmtree(work, ignore_errors=True)
     finally:

@@ -29,6 +29,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import procfs
+
 HZ = os.sysconf("SC_CLK_TCK")
 TRIES = 5
 
@@ -36,7 +38,7 @@ TRIES = 5
 def _stat(pid):
     """(ppid, utime+stime, cutime+cstime, comm, minflt, cminflt), times in clock ticks, or None if gone."""
     try:
-        raw = Path(f"/proc/{pid}/stat").read_text()
+        raw = procfs.text(f"/proc/{pid}/stat")
     except OSError:
         return None
     name = raw[raw.index("(") + 1:raw.rindex(")")]
@@ -46,7 +48,7 @@ def _stat(pid):
 
 def _kib(pid, path, key):
     try:
-        for line in Path(f"/proc/{pid}/{path}").read_text().splitlines():
+        for line in procfs.text(f"/proc/{pid}/{path}").splitlines():
             if line.startswith(key):
                 return int(line.split()[1])
     except OSError:
@@ -58,7 +60,7 @@ def _status_kib(pid):
     """(VmRSS, VmHWM) of one read of /proc/PID/status, so the mark is never below the size; (0, 0) when it is gone."""
     got = {}
     try:
-        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        for line in procfs.text(f"/proc/{pid}/status").splitlines():
             if line.startswith(("VmRSS:", "VmHWM:")):
                 got[line[:5]] = int(line.split()[1])
     except OSError:

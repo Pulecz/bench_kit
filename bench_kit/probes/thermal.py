@@ -37,6 +37,8 @@ import statistics
 import threading
 from pathlib import Path
 
+from .. import procfs
+
 SYS = Path("/sys")
 PROC = Path("/proc")
 HOT_C = 85.0
@@ -123,7 +125,7 @@ def jiffies(proc=PROC):
     """/proc/stat's first line -> {jiffies_busy, jiffies_total, cpus}; {} when unreadable. Busy is user, nice, system,
     irq, softirq and steal; the total adds idle and iowait."""
     try:
-        lines = (proc / "stat").read_text().splitlines()
+        lines = procfs.text(proc / "stat").splitlines()
         v = [int(x) for x in lines[0].split()[1:9]]
     except (OSError, ValueError, IndexError):
         return {}

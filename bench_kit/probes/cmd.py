@@ -45,6 +45,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import ownership, procfs
 from .procstat import Tree
 
 _GNU_TIME = {}
@@ -54,6 +55,8 @@ _PR_SET_CHILD_SUBREAPER, _PR_GET_CHILD_SUBREAPER = 36, 37  # prctl(2)
 _libc = ctypes.CDLL(None, use_errno=True)
 _ONE_LAUNCH = threading.Lock()  # the subreaper bit is the process's, not the thread's (D-116)
 REAPERS = {}                    # pid -> the thread that reaps an escaped child of this process when it ends
+
+ERR_START, ERR_LINE = 1 << 16, 500  # of a failed command's messages: the bytes read, the characters kept of the first line
 
 
 def _subreaper(on=None):
@@ -83,7 +86,7 @@ def own_children():
 def _stat(pid):
     """(state, comm) of a process from /proc/PID/stat, or None when it is gone."""
     try:
-        s = Path(f"/proc/{pid}/stat").read_text()
+        s = procfs.text(f"/proc/{pid}/stat")
     except OSError:
         return None
     return s[s.rindex(")") + 2:].split()[0], s[s.index("(") + 1:s.rindex(")")]
@@ -162,7 +165,7 @@ def survivors(token, proc=None):
         try:
             if d.stat().st_uid != uid or want not in (d / "environ").read_bytes():
                 continue
-            out.append(((d / "comm").read_text().strip(), int(d.name)))
+            out.append((procfs.text(d / "comm").strip(), int(d.name)))
         except (OSError, ValueError):
             continue  # gone, or not ours to read
     return sorted(out, key=lambda x: x[1])
@@ -181,7 +184,7 @@ def run(argv, cwd=None, env=None, errfile=None, sample_every=0.5):
     try:
         fd, rfile = tempfile.mkstemp(prefix="bench_kit-maxrss-")
         os.close(fd)
-        err = open(errfile, "wb") if errfile else subprocess.DEVNULL
+        err = open(errfile, "wb", opener=ownership.closed) if errfile else subprocess.DEVNULL
         before = own_children()
         was = _subreaper()
         _subreaper(True)
@@ -225,7 +228,8 @@ def run(argv, cwd=None, env=None, errfile=None, sample_every=0.5):
     if errfile:
         err.close()
         try:
-            first = Path(errfile).read_text(errors="replace").strip().splitlines()[0]
+            with open(errfile, "rb") as fh:
+                first = fh.read(ERR_START).decode(errors="replace").strip().splitlines()[0][:ERR_LINE]
         except (OSError, IndexError):
             pass
     cpu = (ru.ru_utime + ru.ru_stime) / wall * 100 if wall > 0 else 0.0

@@ -12,8 +12,10 @@ at different moments, and this names every place where two of them disagree.
 
 What cannot be read here is listed as not checked, never counted as agreement: an output whose dir is on another box, a
 CSV that was moved, an mtime later than the run where the manifest places the run (a copy or a git operation writes a
-file again: 92 of blik's CSVs carry one second of 2026-11-11). With no manifest a late file is a mismatch. Times are judged with SLACK_S: the writers stamp whole seconds at two moments. Exit: 0 no mismatch, 1
-any, 2 nothing to check or a path that is neither.
+file again: 92 of blik's CSVs carry one second of 2026-11-11). With no manifest a late file is a mismatch. Times are judged
+with SLACK_S: the writers stamp whole seconds at two moments. The program of a step starts after the step's monitors, later than
+that on a busy box, so its pid's stamp has to lie inside the step. Exit: 0 no mismatch, 1 any, 2 nothing to check or a path
+that is neither.
 """
 import argparse
 import datetime as dt
@@ -21,6 +23,8 @@ import json
 import re
 import sys
 from pathlib import Path
+
+from . import clean
 
 SLACK_S = 2.0
 STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (.*)$")
@@ -51,6 +55,12 @@ class Found:
         self.compared += 1
         if a is None or b is None or abs(_ts(a) - _ts(b)) > slack:
             self.bad.append(f"{where}: {what}: {a} against {b}")
+
+    def inside(self, where, what, a, lo, hi):
+        """A stamp of a moment between two others; `hi` None: no later one was written."""
+        self.compared += 1
+        if a is None or not _ts(lo) - SLACK_S <= _ts(a) <= (_ts(hi) if hi else float("inf")) + SLACK_S:
+            self.bad.append(f"{where}: {what}: {a} is not inside {lo} to {hi}")
 
     def add(self, other):
         self.compared += other.compared
@@ -144,7 +154,7 @@ def queue_dir(logd):
         f.same(at, "seconds waited", s["waited_s"], log["starts"].get(n, (None, None))[1])
         f.near(at, "end", s["end"], log["ends"].get(n, (None, None))[0])
         f.same(at, "rc", s["rc"], log["ends"].get(n, (None, None))[1])
-        f.near(at, "the pid's stamp", s["start"], pids.get(n))
+        f.inside(at, "the pid's stamp", pids.get(n), s["start"], s["end"])
         d = Path(s["dir"]).expanduser()
         for o in s["outputs"]:
             if not (d / o).is_file():
@@ -213,15 +223,15 @@ def main(argv=None):
         try:
             f = check(p)
         except (ValueError, OSError, KeyError) as e:
-            print(f"crosscheck: {p}: {e.__class__.__name__}: {e}" if not isinstance(e, ValueError) else str(e), file=sys.stderr)
+            clean.say(f"crosscheck: {p}: {e.__class__.__name__}: {e}" if not isinstance(e, ValueError) else str(e), file=sys.stderr)
             return 2
         total.add(f)
-        print(f"{p}: {f.compared} facts compared, {len(f.bad)} mismatches, {len(f.unchecked)} not checked")
+        clean.say(f"{p}: {f.compared} facts compared, {len(f.bad)} mismatches, {len(f.unchecked)} not checked")
     for b in total.bad:
-        print(f"MISMATCH {b}")
+        clean.say(f"MISMATCH {b}")
     for u in total.unchecked:
-        print(f"not checked: {u}")
-    print(f"crosscheck: {total.compared} facts compared, {len(total.bad)} mismatches, {len(total.unchecked)} not checked")
+        clean.say(f"not checked: {u}")
+    clean.say(f"crosscheck: {total.compared} facts compared, {len(total.bad)} mismatches, {len(total.unchecked)} not checked")
     return 1 if total.bad else 0
 
 

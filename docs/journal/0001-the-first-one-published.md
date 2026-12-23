@@ -1,15 +1,19 @@
-# 0001 - 2026-12-23: 0.4.7, the first one published
+# 0001 - 2026-12-23: 0.4.8, the first one published
 
 - **Date:** 2026-12-23
 - **Commits:** (this entry's commit)
 - **Tier:** 2 (the kit's code from the lab)
-- **Decisions:** D-135, D-136, D-138 to D-143, D-145 to D-150, D-154 to D-158, D-163
+- **Decisions:** D-135, D-136, D-138 to D-143, D-145 to D-150, D-154 to D-158, D-163, D-164
 
 ## What was done
-- The lab's 0.4.7 without the part for several machines (D-123). `CHANGELOG.md` says what is new since 0.3.1.
+- The lab's 0.4.8 without the part for several machines (D-123). `CHANGELOG.md` says what is new since 0.3.1.
 - Two claims that were open in 0.3.1 have passed: a program's own timers against the screen (C-8), and a difference in
   screen time with `probes.frames` (C-4). The absolute screen time (C-5) is the one left; it needs an outside clock.
 - The lab's copy tool now refuses a file that names one of the owner's machines. Eight comments had begun to.
+- Another project of the owner's, auditer, read all of 0.4.7 with a language model before anything was published, and found 34
+  faults, none of them rated high: files and processes taken on trust, text of others printed as it was, private forms
+  in a record, no limit where a program sends without end. All are fixed in 0.4.8, each with a test
+  (`tests/test_strangers.py`, `tests/test_procfs.py`).
 - The git history starts with 0.4.6, one day older: the copies before it were never published.
 
 ## Assumptions + risks

@@ -23,6 +23,8 @@ import os
 import time
 from pathlib import Path
 
+from . import procfs
+
 BAR = 1.5
 MEM_FLOOR_GIB = 8.0   # MemAvailable at a rig start (D-109; unda's headroom())
 VRAM_FLOOR_GIB = 2.0  # free VRAM on a GUI rig's display GPU (D-109)
@@ -45,7 +47,7 @@ def _ticks():
         if not d.name.isdigit():
             continue
         try:
-            st = (d / "stat").read_text()
+            st = procfs.text(d / "stat")
         except OSError:
             continue
         f = st[st.rindex(")") + 2:].split()
@@ -90,7 +92,7 @@ def check(cpus=None, roots=(), seconds=1.0, processes=True, top=TOP):
     own = set().union(*(mon.doms[i] for i in mon.own_doms))
     return {
         "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "load": Path("/proc/loadavg").read_text().split()[:3],
+        "load": procfs.text("/proc/loadavg").split()[:3],
         "own_l3": format_cpus(own),
         "foreign_own_l3": vals.get("foreign_own_l3_mean"),
         "foreign_other_l3": vals.get("foreign_other_l3_mean"),

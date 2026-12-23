@@ -9,6 +9,7 @@ invalid row is kept for the record and left out of every table. Run 0 is a first
 reported under its own condition, never mixed with the warm ones.
 """
 import csv
+import math
 import re
 from collections import defaultdict
 
@@ -16,6 +17,14 @@ from . import clean
 
 NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
 FIELDS = ["contender", "version", "condition", "metric", "unit", "run", "value", "valid", "note"]
+
+
+def _plain(v):
+    """A field as read: one line, no escape. The file can come from anywhere, and its words are printed and compared."""
+    if not isinstance(v, str):
+        return v
+    v = clean.escapes(v) if clean.ODD.search(v) else v
+    return " ".join(v.splitlines()) if "\n" in v or "\r" in v else v
 
 
 def load(path):
@@ -26,9 +35,10 @@ def load(path):
                 break
             if ":" in line:
                 k, v = line[1:].split(":", 1)
-                header[k.strip()] = v.strip()
+                header[_plain(k.strip())] = _plain(v.strip())
         fh.seek(0)
         for r in csv.DictReader(l for l in fh if not l.startswith("#")):
+            r = {_plain(k): _plain(v) for k, v in r.items()}
             if "contender" not in r and "viewer" in r:
                 r["contender"] = r["viewer"]
             rows.append(r)
@@ -36,7 +46,13 @@ def load(path):
 
 
 def valid(r):
-    return str(r.get("valid", "")).strip().lower() in ("yes", "1", "true") and r.get("value", "") != ""
+    """The row says yes and has a value. `nan` and `inf` are none: no comparison with them is ever true, so they passed."""
+    if str(r.get("valid", "")).strip().lower() not in ("yes", "1", "true") or r.get("value", "") == "":
+        return False
+    try:
+        return math.isfinite(float(r["value"]))
+    except ValueError:
+        return True  # no number at all: `aggregate` stops on it
 
 
 def aggregate(rows, scale=None):

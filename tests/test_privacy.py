@@ -34,6 +34,7 @@ WRITERS = {
     "fleet": "the fleet layer: a run's text and the box's log; its own run records stay on the controller",
     "known": "programs and their logs in its own temp dir, removed with it; its rows go to the terminal",
     "manifest": "write",
+    "ownership": "write_new: the caller's text, a corpus's record",
     "marker": "a mark in /run/user, removed at the end of the run: no result",
     "parity": "write",
     "probes.frames": "one-byte orders to its own reader process: no file",
@@ -44,6 +45,8 @@ WRITERS = {
     "rig": "a contender's log; the rest is state in the scratch, removed with it",
     "service": "the server's log, by clean.file when the server has ended",
     "sampler": "the box history: numbers only, keyed by whole block devices and network interfaces; no path or name",
+    "tools.photon_check": "keys.csv holds numbers, client.log the kit's own client's lines; meta.json by clean.doc and labels.record",
+    "tools.public_sync": "the lab's: files of a commit, checked by its own gate",
     "uinput": "a device", "vkbd": "a memory file",
 }
 WRITES = re.compile(r"\.write(?:_text|_bytes|lines)?\(|open\([^)]*[\"'][rwa]?b?\+?[wa]b?[\"']|os\.write\(")
@@ -71,23 +74,32 @@ class Escapes(unittest.TestCase):
              ("end\x1b", "end"), ("end\x1b[12", "end"), ("end\x1b]3008;machineid=1", "end"), ("\x1b[1\u00e9", "\u00e9"),
              ("\x1b\x1b[1mx", "x"), ("\x1b[38;2;1;2;3mq\x1b[?25l", "q"))
 
+    def test_two_removals_join_no_new_escape(self):
+        for raw in (b"\xc2\x00\x9b2J", b"\xc2\x1b[m\x9b2J", b"\xc2\xc2\x00\x9b\x9b2J", b"\xc2\x1b]0;t\x07\x00\x9b2J"):
+            self.assertEqual(clean.escapes(raw), b"2J", raw)
+            f = clean.Escapes()
+            self.assertEqual(b"".join(f.feed(bytes((b,))) for b in raw), b"2J", raw)
+
     def test_each_kind_of_sequence(self):
         for raw, want in self.CASES:
             self.assertEqual(clean.escapes(raw), want, repr(raw))
             self.assertEqual(clean.escapes(clean.escapes(raw)), want, repr(raw))  # a second pass changes nothing
 
     def test_a_stream_cut_anywhere_reads_the_same(self):
-        rng, parts = random.Random(1), [c.encode() for c, _ in self.CASES] + [b"\x1b", b"]", b"[", b"\\", b"\x07", b"\n", b"\xc2", b"x"]
+        rng, parts = random.Random(1), [c.encode() for c, _ in self.CASES] + [b"\x1b", b"]", b"[", b"\\", b"\x07", b"\n", b"\xc2", b"x", b"\x9b", b"\x00", b"\x1b[m", b" "]
         for case in range(3000):
             raw = b"".join(rng.choice(parts) for _ in range(rng.randint(1, 8)))
             whole = clean.Escapes()
             want = whole.feed(raw)
             self.assertNotIn(b"\x1b", want, raw)
+            self.assertIsNone(clean.C1.search(want), raw)
+            self.assertIsNone(clean.C1.search(clean.escapes(raw)), raw)
+            self.assertEqual(clean.escapes(clean.escapes(raw)), clean.escapes(raw), raw)
             cut, got, at = clean.Escapes(), b"", 0
             while at < len(raw):
                 n = rng.randint(1, 5)
                 got, at = got + cut.feed(raw[at:at + n]), at + n
-            self.assertEqual((got, cut.open[:2]), (want, whole.open[:2]), raw)
+            self.assertEqual((got, cut.half, cut.open), (want, whole.half, whole.open), raw)
 
     def test_a_long_string_sequence_is_not_kept(self):
         f = clean.Escapes()
@@ -116,7 +128,16 @@ class Privacy(unittest.TestCase):
         for p in (REPO / "bench_kit").rglob("*.py"):
             if WRITES.search(p.read_text()):
                 found.add(".".join(p.relative_to(REPO / "bench_kit").with_suffix("").parts))
+        for p in (REPO / "tools").glob("*.py"):
+            if WRITES.search(p.read_text()):
+                found.add(f"tools.{p.stem}")
         self.assertEqual(found - set(WRITERS), set(), "a module writes files and this test does not know it")
+
+    def test_the_box_is_named_by_a_label_only(self):
+        """The host's own name is read in one place, manifest.static, where a caller can give a label or leave it out."""
+        reads = re.compile(r"platform\.node\(|gethostname\(|/etc/hostname|uname\(\)\.nodename|HOSTNAME")
+        found = {p.name for top in ("bench_kit", "tools") for p in (REPO / top).rglob("*.py") if reads.search(p.read_text())}
+        self.assertLessEqual(found, {"manifest.py", "fleet.py", "status.py"})
 
     def test_the_scan_finds_a_dirty_file(self):
         (self.out / "x.log").write_text(f"{CONTEXT}{self.diary}")

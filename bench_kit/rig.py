@@ -41,6 +41,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -49,7 +50,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import clean, loadcheck, marker, vklayers
+from . import clean, loadcheck, marker, ownership, procfs, vklayers
 
 CONF = Path(__file__).resolve().parent / "conf"
 SENTINEL = ".bench-kit-scratch"
@@ -65,6 +66,9 @@ DROP = ("PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER", "PULSE_COOKIE
         "I3SOCK", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
         "XDG_CACHE_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "JACK_DEFAULT_SERVER", "ALSA_CONFIG_PATH",
         "GNOME_KEYRING_CONTROL", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DESKTOP_STARTUP_ID")
+# Named like a credential, or a URL with a password in it: held back from a contender (D-164).
+SECRET = re.compile(r"TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|BEARER|COOKIE|AUTH(?!OR)|API_?KEY|_KEY$|_KEY_|_PASS$|_PWD$|_PAT$", re.I)
+SECRET_URL = re.compile(r"://[^/\s@]*:[^/\s@]+@")
 TOKEN = "BENCH_KIT_RT"
 HOMES = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 
@@ -72,12 +76,12 @@ HOMES = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACH
 def log(msg):
     """`rig: HH:MM:SS msg`: a log of any run says when the rig held the machine (unda, 2026-10-11: two sessions
     spent an hour placing a rig check in time from commit times)."""
-    print(f"rig: {time.strftime('%H:%M:%S')} {msg}", flush=True)
+    clean.say(f"rig: {time.strftime('%H:%M:%S')} {msg}", flush=True)
 
 
 def comm(pid):
     try:
-        return Path(f"/proc/{pid}/comm").read_text().strip()
+        return procfs.text(f"/proc/{pid}/comm").strip()
     except OSError:
         return None
 
@@ -86,7 +90,7 @@ def gone(pid):
     """The process no longer runs: no /proc entry, or a zombie waiting for its parent to reap it
     (a killed child of the driver stays one until the driver's Popen.wait)."""
     try:
-        st = Path(f"/proc/{pid}/stat").read_text()
+        st = procfs.text(f"/proc/{pid}/stat")
     except OSError:
         return True
     return st[st.rindex(")") + 2 :].split()[0] == "Z"
@@ -145,7 +149,7 @@ def check_pinned(pid, want, wait=0.0):
 def _off_loopback(pid):
     """The devices process `pid` has a route to besides the loopback. Routes, not the device list: a box with the ipip or
     sit module loaded shows `tunl0` / `sit0`, down, in every new namespace."""
-    v4 = Path(f"/proc/{pid}/net/route").read_text().splitlines()[1:]
+    v4 = procfs.text(f"/proc/{pid}/net/route").splitlines()[1:]
     v6 = Path(f"/proc/{pid}/net/ipv6_route")
     v6 = v6.read_text().splitlines() if v6.exists() else []
     return sorted(({r.split()[0] for r in v4} | {r.split()[-1] for r in v6}) - {"lo"})
@@ -250,7 +254,7 @@ def owner_reserved(name="DP-1"):
     2560x60 (journal 0156)."""
     try:
         outs = json.loads(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True, timeout=5).stdout or "[]")
-        wss = json.loads(subprocess.run(["swaymsg", "-t", "get_workspaces", "-r"], capture_output=True, text=True, timeout=5).stdout or "[]")
+        wss = json.loads(subprocess.run(["swaymsg", "-t", "get_workspaces", "-r"], capture_output=True, text=True, errors="replace", timeout=5).stdout or "[]")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return 0, 0
     o = next((o for o in outs if o.get("name") == name and o.get("rect")), None)
@@ -337,6 +341,7 @@ class Rig:
         self.load = None    # {"before": check, "after": check, "headroom": [...]} of the last up / down
         self._emptied = set()  # HOMEs env_for(fresh=True) emptied and no contender has used yet
         self.isolation = {"checked": 0, "network": {}, "home": {}, "cpus": {}}  # what check_contender read (C-20)
+        self.held_back = []  # the names of the caller's variables env_for held back as credentials, by the last call (D-164)
         self.vk_layers = None  # the implicit Vulkan layers env_for turned off, by the last call (D-139)
         # D-109: below these the rig refuses to start, and headroom() between runs raises (0: not judged); the
         # VRAM floor applies to a GUI rig, whose sway renders on the display GPU
@@ -350,6 +355,17 @@ class Rig:
             raise SystemExit(f"rig: RT {rt} must be a short private /tmp/bench-kit-* path")
         if self.scratch == REAL_HOME or REAL_HOME.is_relative_to(self.scratch):
             raise SystemExit(f"rig: scratch {self.scratch} contains the home dir")
+
+    def _own_rt(self):
+        """True when the runtime dir is there and the rig's: a real directory of this user, closed to everybody else. False
+        when nothing is there. /tmp is everybody's and the name can be guessed, so whatever else stands there stops the rig
+        before it lists, kills or removes anything by it. Once it is ours nobody else can swap it (/tmp is sticky)."""
+        if not os.path.lexists(self.rt):
+            return False
+        if ownership.mine(self.rt, closed=True):
+            return True
+        raise SystemExit(f"rig: {self.rt} is not this rig's: it must be a directory of yours that nobody else can open (0700). "
+                         "Look who made it; the rig does not touch it")
 
     def scratch_rmtree(self, path):
         path = Path(path).resolve()
@@ -387,7 +403,8 @@ class Rig:
     def env_for(self, who, fresh=False):
         """A private environment: HOME and XDG dirs under scratch/home/<who>, the rig's RT, its D-Bus,
         PipeWire and sway when up, none of the owner's session, the box's implicit Vulkan layers off but Mesa's own
-        (`vklayers`, D-139), and the BENCH_KIT_RT token."""
+        (`vklayers`, D-139), and the BENCH_KIT_RT token. The caller's variables pass but for `DROP` and those named like a
+        credential (`SECRET`, D-164; their names are in `held_back`): a contender that needs one gets it from the caller."""
         home = self.scratch / "home" / who
         if fresh:
             if home.exists():
@@ -398,6 +415,9 @@ class Rig:
         for d in (".config", ".local/share", ".local/state", ".cache"):
             (home / d).mkdir(parents=True, exist_ok=True)
         env = {k: v for k, v in os.environ.items() if k not in DROP and not k.startswith(("PULSE_", "UWSM_", "WLR_"))}
+        self.held_back = sorted(k for k, v in env.items() if SECRET.search(k) or SECRET_URL.search(v))
+        for k in self.held_back:
+            del env[k]
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
                    XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"),
                    XDG_RUNTIME_DIR=str(self.rt), **{TOKEN: str(self.rt)})
@@ -445,21 +465,14 @@ class Rig:
         return pids
 
     def sway_pids(self):
-        """The rig's sway: its pid from the IPC socket name in RT, plus any process named `sway` whose
-        command line holds THIS rig's config path (a leftover whose socket is gone)."""
+        """The rig's sway: every process of ours named `sway` whose command line names THIS rig's config file. The pid in
+        a socket's name proves nothing: the number may be another sway's by now, the owner's own."""
         out = set()
-        for s in self.rt.glob("sway-ipc.*.sock"):
-            try:
-                pid = int(s.name.split(".")[2])
-                if comm(pid) == "sway":
-                    out.add(pid)
-            except (IndexError, ValueError):
-                pass
         conf = str(self.sway_conf).encode()
         for p in Path("/proc").iterdir():
             try:
                 if (p.name.isdigit() and p.stat().st_uid == os.getuid() and comm(int(p.name)) == "sway"
-                        and conf in (p / "cmdline").read_bytes()):
+                        and conf in (p / "cmdline").read_bytes().split(b"\0")):
                     out.add(int(p.name))
             except OSError:
                 pass
@@ -468,7 +481,7 @@ class Rig:
     def _spawn(self, name, cmd, env, logf, find):
         """A daemon through `setsid -f` (re-parented at once, outlives the starter; unda: MPD exited
         with the script that started it), found again by `find`."""
-        with open(logf, "ab") as out:
+        with open(logf, "ab", opener=ownership.closed) as out:
             subprocess.run(["setsid", "-f", *cmd], env=env, stdin=subprocess.DEVNULL, stdout=out,
                            stderr=subprocess.STDOUT, check=True)
         pid = wait_for(find, 8.0)
@@ -545,7 +558,7 @@ class Rig:
         # The log is opened only when the caller passes no stdout of its own, and the parent's copy is
         # closed once Popen returns: the child writes through its own descriptor (hw_streamdeck: a loop of
         # launches held one open file each).
-        out = open(log_path, "ab") if log_path and "stdout" not in popen else subprocess.DEVNULL
+        out = open(log_path, "ab", opener=ownership.closed) if log_path and "stdout" not in popen else subprocess.DEVNULL
         try:
             p = subprocess.Popen((NO_NET + list(argv)) if no_net else list(argv), env=env, stdin=subprocess.DEVNULL,
                                  stdout=popen.pop("stdout", out), stderr=popen.pop("stderr", subprocess.STDOUT if log_path else subprocess.DEVNULL),
@@ -571,7 +584,7 @@ class Rig:
         logs = self.scratch / "logs"
         logs.mkdir(exist_ok=True)
         entry = self._spawn(name, list(cmd), env or self.env_for(name), logs / f"{name}.log",
-                            lambda: self._new_ours(Path(cmd[0]).name[:15], st))
+                            lambda: self._new_ours(procfs.short(Path(cmd[0]).name), st))
         st["procs"].append(entry)
         self.save(st)
         if ready and not wait_for(ready, timeout):
@@ -625,7 +638,7 @@ class Rig:
         if st and all(self.alive(e) for e in st["procs"]) and bool(st.get("gui")) == gui and bool(st.get("audio")) == audio:
             self._mark(st)
             return st
-        if st or self.rt.exists():
+        if self._own_rt() or st:
             self.down(quiet=True, check=False)
         self.scratch.mkdir(parents=True, exist_ok=True)
         (self.scratch / SENTINEL).touch()
@@ -639,7 +652,8 @@ class Rig:
             self.load_file.write_text(json.dumps(self.load, indent=1))
         if before["forced"]:
             log(f"load check above the bar, forced: {loadcheck.text(before)}")
-        self.rt.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not self._own_rt():  # there still: ours, with something the removal could not take (a mount)
+            self.rt.mkdir(mode=0o700)
         logs = self.scratch / "logs"
         logs.mkdir(exist_ok=True)
         st = {"rt": str(self.rt), "procs": [], "dbus": False, "audio": False, "gui": None,
@@ -665,7 +679,7 @@ class Rig:
                 for name, cmd, ready in (("pipewire", ["pipewire", "-c", str(CONF / "pw.conf")], lambda: (self.rt / "pipewire-0").exists()),
                                          ("wireplumber", ["wireplumber", "--profile", "bench"], None),
                                          ("pipewire-pulse", ["pipewire-pulse"], lambda: (self.rt / "pulse" / "native").exists())):
-                    st["procs"].append(self._spawn(name, cmd, env, logs / f"{name}.log", lambda n=Path(cmd[0]).name[:15]: self._new_ours(n, st)))
+                    st["procs"].append(self._spawn(name, cmd, env, logs / f"{name}.log", lambda n=procfs.short(Path(cmd[0]).name): self._new_ours(n, st)))
                     self.save(st)
                     if ready and not wait_for(ready, 8):
                         raise RuntimeError(f"{name}: not ready ({logs / (name + '.log')})")
@@ -679,12 +693,11 @@ class Rig:
                 self.sway_conf.write_text((CONF / "sway-bench.conf").read_text().replace("@MODE@", mode).replace("@GAPS@", gaps))
                 senv = dict(self.env_for("rig"), WLR_BACKENDS="headless", WLR_RENDERER="gles2",
                             WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDER_DRM_DEVICE=display_render_node())
-                def sway_pid():
-                    socks = sorted(self.rt.glob("sway-ipc.*.sock"))
-                    return int(socks[0].name.split(".")[2]) if socks else None
-                st["procs"].append(dict(self._spawn("sway", ["sway", "-c", str(self.sway_conf)], senv, logs / "sway.log", sway_pid), by_env=False))
+                st["procs"].append(dict(self._spawn("sway", ["sway", "-c", str(self.sway_conf)], senv, logs / "sway.log",
+                                                    lambda: next(iter(self.sway_pids()), None)), by_env=False))
                 self.save(st)
-                sock = wait_for(lambda: next(iter(sorted(self.rt.glob("sway-ipc.*.sock"))), None), 8)
+                sock = self.rt / f"sway-ipc.{os.getuid()}.{st['procs'][-1]['pid']}.sock"
+                sock = sock if wait_for(sock.exists, 8) else None
                 way = wait_for(lambda: next((p.name for p in sorted(self.rt.glob("wayland-*")) if not p.name.endswith(".lock")), None), 8)
                 if not (sock and way):
                     raise RuntimeError(f"sway did not come up ({logs / 'sway.log'})")
@@ -720,7 +733,7 @@ class Rig:
 
     def alive(self, entry):
         pid = entry["pid"]
-        if comm(pid) != entry["cmd"][:15]:
+        if comm(pid) != procfs.short(entry["cmd"]):
             return False
         if entry.get("by_env", True):
             try:
@@ -776,7 +789,7 @@ class Rig:
         kill_pids(self.our_pids())
         kill_pids(self.sway_pids())
         self.state_file.unlink(missing_ok=True)
-        if self.rt.is_dir() and str(self.rt).startswith("/tmp/bench-kit-"):
+        if self._own_rt():
             shutil.rmtree(self.rt, ignore_errors=True)
         left = len(self.our_pids()) + len(self.sway_pids())
         marker.drop(marker.mark_dir() / f"rig-{self.project}.json")
@@ -822,14 +835,15 @@ def main(argv=None):
     r = Rig(a.project, a.scratch, force=a.force)
     if a.cmd == "up":
         st = r.up(gui=a.gui, audio=a.audio)
-        print(r.status())
+        clean.say(r.status())
     elif a.cmd == "down":
         sys.exit(1 if r.down() else 0)
     elif a.cmd == "status":
-        print(r.status())
+        clean.say(r.status())
     else:
-        for k, v in sorted(r.env_for(a.name).items()):
-            print(f"export {k}='{v}'")
+        for k, v in sorted(r.env_for(a.name).items()):  # for a shell's eval
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):  # a name no shell takes, such as an exported function's
+                print(f"export {k}={shlex.quote(v)}")
 
 
 if __name__ == "__main__":

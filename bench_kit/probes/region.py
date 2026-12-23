@@ -40,6 +40,8 @@ import numpy as np
 GRAB_TIMEOUT_S = 2.0  # the slowest capture seen is about 25 ms (blik, DP-1); an off output never answers
 RETRY_S = 1.0  # after a failed capture (T-129)
 
+ROOM = 2 << 30  # bytes of pictures a probe holds: 258 of a 1080p screen, 64 of a 4K one
+
 
 def grab(region, env=None, timeout=GRAB_TIMEOUT_S):
     """One grim capture of (x, y, w, h) -> (grayscale float array, t_start, t_end). RuntimeError after `timeout`
@@ -78,6 +80,18 @@ def output_off(region, env=None):
     return None
 
 
+def let_go(samples, keep, room):
+    """After each new sample, the probe's lock held: at most `keep` samples, and at most `room` bytes of pictures. The oldest lose
+    their picture (None) and keep their time and numbers, so a driver that needs one too late fails; it is never handed a
+    later one for it."""
+    if len(samples) > keep:
+        del samples[: keep // 2]
+    i = len(samples) - 1 - max(1, room // samples[-1][4].nbytes)
+    while i >= 0 and samples[i][4] is not None:
+        samples[i] = (*samples[i][:4], None)
+        i -= 1
+
+
 def stats(gray):
     return float(gray.mean()), float(gray.std())
 
@@ -91,9 +105,9 @@ def ncc(a, b):
 
 
 class RegionProbe(threading.Thread):
-    def __init__(self, region, env=None, keep=20000):
+    def __init__(self, region, env=None, keep=20000, room=ROOM):
         super().__init__(daemon=True)
-        self.region, self.env, self.keep = region, env, keep
+        self.region, self.env, self.keep, self.room = region, env, keep, room  # `room`: bytes of pictures (`let_go`)
         self.lock = threading.Lock()
         self.samples = []
         self.stop = threading.Event()
@@ -159,8 +173,7 @@ class RegionProbe(threading.Thread):
             m, s = stats(gray)
             with self.lock:
                 self.samples.append(((t0 + t1) / 2, t1 - t0, m, s, gray))
-                if len(self.samples) > self.keep:
-                    del self.samples[: self.keep // 2]
+                let_go(self.samples, self.keep, self.room)
 
     def clear(self):
         with self.lock:

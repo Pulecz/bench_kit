@@ -71,7 +71,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import results
+from . import clean, results
 from . import pagecache
 from .probes import disturb, gpuload
 
@@ -351,12 +351,20 @@ def spread(v):
     return statistics.median(v), q(0.75) - q(0.25), q(0.95)
 
 
+SE_EXACT = 200  # runs a side: up to here `median_se` sums the binomial terms; above, their normal curve (0.5 % off at most)
+
+
 def median_se(values):
     """The standard error of the median from the runs themselves (Maritz and Jarrett 1978): the spread the median would have
-    over runs drawn again from these. No normal shape assumed; an even n takes the mean of its two middle places."""
+    over runs drawn again from these. No normal shape assumed; an even n takes the mean of its two middle places. Many runs take
+    the normal curve for the binomial one: its terms no longer fit a float from 1030 on, and 400 runs took a second."""
     v, n = sorted(values), len(values)
-    tail = [[sum(math.comb(n, k) * (i / n) ** k * (1 - i / n) ** (n - k) for k in range(m, n + 1)) for i in range(n + 1)]
-            for m in {(n + 1) // 2, n // 2 + 1}]
+    if n <= SE_EXACT:
+        above = lambda m, i: sum(math.comb(n, k) * (i / n) ** k * (1 - i / n) ** (n - k) for k in range(m, n + 1))  # noqa: E731
+    else:
+        curve = statistics.NormalDist().cdf
+        above = lambda m, i: i / n if i in (0, n) else curve((i - m + 0.5) / math.sqrt(i * (1 - i / n)))  # noqa: E731
+    tail = [[above(m, i) for i in range(n + 1)] for m in {(n + 1) // 2, n // 2 + 1}]
     w = [sum(t[i + 1] - t[i] for t in tail) / len(tail) for i in range(n)]
     mean = sum(a * x for a, x in zip(w, v))
     return math.sqrt(sum(a * (x - mean) ** 2 for a, x in zip(w, v)))
@@ -562,11 +570,13 @@ def frame_text(fr):
 
 def manifest_of(csv_path):
     """`<stem>.manifest.json` beside the CSV; for a converted `<stem>.long.csv` (`results.write_long`, unda's
-    `bench.py --long`) the batch's own `<stem>.manifest.json` when the long one has none."""
+    `bench.py --long`) the batch's own `<stem>.manifest.json` when the long one has none. A file that holds no JSON object
+    is no manifest."""
     stem = str(Path(csv_path).with_suffix(""))
     for p in [Path(stem + ".manifest.json")] + ([Path(stem[:-5] + ".manifest.json")] if stem.endswith(".long") else []):
         if p.exists():
-            return json.loads(p.read_text())
+            doc = json.loads(p.read_text())
+            return doc if isinstance(doc, dict) else None
     return None
 
 
@@ -687,7 +697,7 @@ def selftest():
         assert same == 0, f"two draws of the same numbers flagged {same}"
         assert moved == 1, f"blik +30 ms not flagged once: {moved}"
         assert ctl and abs(float(ctl[0].split(": ")[1].split()[0])) < 5, ctl
-    print("compare selftest: ok (same numbers: 0 flags; blik +30 ms: 1 flag; control steady)")
+    clean.say("compare selftest: ok (same numbers: 0 flags; blik +30 ms: 1 flag; control steady)")
     return 0
 
 
@@ -785,11 +795,11 @@ def main(argv):
     informal = "--informal" in argv
     argv = [a for a in argv if a != "--informal"]
     if "--" not in argv:
-        print(__doc__)
+        clean.say(__doc__)
         return 2
     i = argv.index("--")
     r = report(argv[:i], argv[i + 1:], controls, skip, det, informal, tol, cap, key, frame, fit)
-    print(r["text"], end="")
+    clean.say(r["text"], end="")
     return {"PASS": 0, "FAIL": 1, "NOT COMPARABLE": 3, "INFORMAL": 4}[r["status"]]
 
 

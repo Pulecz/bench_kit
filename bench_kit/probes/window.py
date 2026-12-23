@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 def swaymsg(*args, env=None):
-    return subprocess.run(["swaymsg", "-r", *args], capture_output=True, text=True, env=env, timeout=10).stdout
+    return subprocess.run(["swaymsg", "-r", *args], capture_output=True, text=True, errors="replace", env=env, timeout=10).stdout
 
 
 def tree(env=None):

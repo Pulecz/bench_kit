@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import procfs
 from . import gpumem
 from .disturb import tree  # noqa: F401 (also the API's: the tree a reading calls ours)
 
@@ -113,7 +114,7 @@ def scan(known=None, always=()):
         found[pid] = fds
         for fd in fds:
             try:
-                pairs.append((pid, Path(f"/proc/{pid}/fdinfo/{fd}").read_text()))
+                pairs.append((pid, procfs.text(f"/proc/{pid}/fdinfo/{fd}")))
             except OSError:
                 pass
     return pairs, found

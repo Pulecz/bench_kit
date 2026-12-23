@@ -2,6 +2,7 @@
 """bench_kit's tests (make test). Synthetic data only; the headless-sway test needs sway, wev and
 xkbcli, and is skipped without them (or with BENCH_KIT_NO_GUI=1)."""
 import contextlib
+import datetime as dt
 import gc
 import hashlib
 import importlib.util
@@ -3028,13 +3029,22 @@ class Crosscheck(unittest.TestCase):
                     ("why it was skipped", self.sub(log, r"(skip waits: ).*" + last, r"\1because"), "waits: why it was skipped"),
                     ("the series' end", self.sub(log, r"^.* series end\n" + last, ""), "series end"),
                     ("a lost pid", self.sub("pids", r"^\S+ \S+ fails \d+\n(?![\s\S]* fails )", ""), "against the last lines of pids"),
-                    ("a pid's stamp", self.sub("pids", r"^\d{4}(\S+ \S+ writes \d+)(?![\s\S]* writes )", r"2999\1"), "the pid's stamp"),
+                    ("a pid after its step", self.sub("pids", r"^\d{4}(\S+ \S+ writes \d+)(?![\s\S]* writes )", r"2999\1"), "the pid's stamp"),
+                    ("a pid before its step", self.sub("pids", r"^\d{4}(\S+ \S+ writes \d+)(?![\s\S]* writes )", r"1999\1"), "the pid's stamp"),
                     ("a step run that the summary skips", self.sub(log, r"^(\S+ \S+) skip waits: .*" + last, r"\1 end waits rc=0"),
                      "never started has a start or end line"),
                     ("no series", self.sub(log, "series start", "series begin", 0), "holds no series")):
                 with self.subTest(what):
                     bad = self.forged(d / "log", ".", change)
                     self.assertTrue(any(want in b for b in bad), bad)
+
+            def slow_start(c):  # a busy box: the monitors took 9 s, the program started after them (2026-12-23: over 2 s, a false alarm)
+                doc = json.loads((c / "summary.json").read_text())
+                step = next(s for s in doc["steps"] if s["name"] == "writes")
+                was, step["start"] = step["start"], str(dt.datetime.fromisoformat(step["start"]) - dt.timedelta(seconds=9))
+                (c / "summary.json").write_text(json.dumps(doc))
+                self.sub(log, rf"^{was}( start writes )" + last, rf"{step['start']}\1")(c)
+            self.assertEqual(self.forged(d / "log", ".", slow_start), [])
             now = (d / "out.txt").stat().st_mtime
             for at, want in ((now - 3600, "before the run"), (now + 3600, "after the run")):
                 os.utime(d / "out.txt", (at, at))

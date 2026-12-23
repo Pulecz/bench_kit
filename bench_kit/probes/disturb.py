@@ -40,7 +40,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import loadcheck
+from .. import loadcheck, procfs
 from ..rig import ccds, format_cpus, parse_cpus
 
 HZ = os.sysconf("SC_CLK_TCK")
@@ -54,7 +54,7 @@ BUSY_BAR = loadcheck.BAR  # foreign cores on the run's own L3 domain, its mean (
 def cpu_busy(text=None):
     """{cpu: busy ticks} from /proc/stat (or `text`): user, nice, system, irq, softirq, steal."""
     out = {}
-    for line in (Path("/proc/stat").read_text() if text is None else text).splitlines():
+    for line in (procfs.text("/proc/stat") if text is None else text).splitlines():
         if line.startswith("cpu") and line[3:4].isdigit():
             f = line.split()
             v = [int(x) for x in f[1:9]]
@@ -84,7 +84,7 @@ def siblings(cpus):
 def _stat(path):
     """(utime + stime, cutime + cstime, last cpu, parent pid) from a stat file, or None when it is gone."""
     try:
-        raw = Path(path).read_text()
+        raw = procfs.text(path)
     except OSError:
         return None
     f = raw[raw.rindex(")") + 2:].split()
@@ -108,7 +108,7 @@ def tree(roots):
         out.add(pid)
         for tid in _tids(pid):
             try:
-                todo += [int(c) for c in Path(f"/proc/{pid}/task/{tid}/children").read_text().split()]
+                todo += [int(c) for c in procfs.text(f"/proc/{pid}/task/{tid}/children").split()]
             except OSError:
                 pass
     return out

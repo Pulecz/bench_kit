@@ -28,6 +28,8 @@ import itertools
 import re
 import sys
 
+from . import clean
+
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -113,7 +115,7 @@ def main(argv_=None):
     """Print every point's id and argv: a check of a space and its template before a run."""
     args = list(sys.argv[1:] if argv_ is None else argv_)
     if "--" not in args or args.index("--") == 0:
-        print(__doc__.strip().splitlines()[-1].strip(), file=sys.stderr)
+        clean.say(__doc__.strip().splitlines()[-1].strip(), file=sys.stderr)
         return 2
     i = args.index("--")
     opts, template, env = args[:i], args[i + 1:], {}
@@ -127,7 +129,7 @@ def main(argv_=None):
     space = parse_space(opts)
     for p in points(space):
         words, values = fill(template, env, p)
-        print(f"{ident(p)}\t{' '.join([f'{k}={v}' for k, v in values.items()] + words)}")
+        clean.say(f"{ident(p)}\t{' '.join([f'{k}={v}' for k, v in values.items()] + words)}")
     return 0
 
 

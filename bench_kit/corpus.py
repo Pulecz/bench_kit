@@ -24,6 +24,8 @@ import shutil
 import time
 from pathlib import Path
 
+from . import clean, ownership
+
 MB = 1_000_000
 SKIP_OVER = 256 * MB  # one file larger than this is not a corpus
 MARK = ".bench-kit-corpus"  # 0.2.48 and older: the marker inside the corpus; a corpus carrying it is still the kit's
@@ -72,22 +74,33 @@ def _ours(dest, name):
     return made or (Path(dest) / name / MARK).is_file()
 
 
-def build(dest, name, spec, out=print):
+def build(dest, name, spec, out=clean.say):
     """Copy the corpus `name` into `dest/name` and write `dest/name.json` (label, made_by, built, bytes, files,
     unreadable, order_sha256, the sources by label). Every file is created in per-directory name order, depth first
-    (the module's note). An existing `dest/name` is replaced only when the kit made it (`_ours`)."""
-    root = Path(dest) / name
-    record = Path(dest) / f"{name}.json"
+    (the module's note). An existing `dest/name` is replaced only when the kit made it (`_ours`). `dest` must be this
+    user's alone to write in: /tmp/corpora is a name anybody can take first, with links in it that lead to a file of yours."""
+    if not name or "/" in name or name in (".", ".."):
+        raise SystemExit(f"corpus: {name!r} is no name for a directory")
+    dest = Path(dest)
+    root, record = dest / name, dest / f"{name}.json"
     for source, _a, _b in spec.values():
         if not Path(source).is_dir():
             raise SystemExit(f"corpus: {source} is missing on this host")
+    if not os.path.lexists(dest):
+        dest.mkdir(mode=0o755, parents=True)
+    if not ownership.mine(dest):
+        raise SystemExit(f"corpus: {dest} must be a directory of yours, no link, that nobody else can write to")
+    if ownership.way_in(dest):
+        raise SystemExit(f"corpus: {dest} lies under {ownership.way_in(dest)}, which another user can change")
+    if root.is_symlink():
+        raise SystemExit(f"corpus: {root} is a link; refusing to build through it")
     if root.exists():
         if not _ours(dest, name):
             raise SystemExit(f"corpus: {root} exists and was not made by bench_kit; refusing to remove it")
         shutil.rmtree(root)
     root.mkdir(parents=True)
     # written first, so a build that dies half way is still the kit's to replace
-    record.write_text(json.dumps({"label": name, "made_by": MADE_BY, "state": "building"}, indent=1) + "\n")
+    ownership.write_new(record, json.dumps({"label": name, "made_by": MADE_BY, "state": "building"}, indent=1) + "\n")
     files = sorted(((p, Path(label) / rel) for label, (source, admit, budget) in spec.items()
                     for p, rel in pick(source, admit, budget)), key=lambda pr: pr[1].parts)
     total, count, unreadable = 0, 0, 0
@@ -104,6 +117,6 @@ def build(dest, name, spec, out=print):
     info = {"label": name, "made_by": MADE_BY, "built": time.strftime("%Y-%m-%d"), "bytes": total, "files": count,
             "skipped_unreadable": unreadable, "order_sha256": order(root),
             "sources": {label: f"<source:{label}>" for label in spec}}  # by label, never the path (C-19)
-    record.write_text(json.dumps(info, indent=1) + "\n")
+    ownership.write_new(record, json.dumps(info, indent=1) + "\n")
     out(f"{name} {total} {count}" + (f" (skipped {unreadable} unreadable)" if unreadable else ""))
     return info

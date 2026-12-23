@@ -30,7 +30,7 @@ import os
 import subprocess
 from pathlib import Path
 
-__version__ = "0.4.7"  # equal to VERSION, checked by a test (0.2.13 shipped "0.2.12": found by a consumer)
+__version__ = "0.4.8"  # equal to VERSION, checked by a test (0.2.13 shipped "0.2.12": found by a consumer)
 HOME = Path(__file__).resolve().parent.parent
 
 
@@ -107,7 +107,7 @@ def describe():
     `.git` (a fleet run unpacks `git archive`, D-042) takes the controller's describe from `BENCH_KIT_DESCRIBE`,
     marked "controller" (exarch's handoff 2026-10-13: the copy had lost the commit)."""
     try:
-        r = subprocess.run(["git", "-C", str(HOME), "describe", "--tags", "--dirty", "--always"],
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(HOME), "describe", "--tags", "--dirty", "--always"],
                            capture_output=True, text=True, timeout=10)
         if r.returncode == 0:
             return f"{__version__} ({r.stdout.strip()})"

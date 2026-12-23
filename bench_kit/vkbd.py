@@ -138,6 +138,8 @@ class _Client:
                 self.rbuf += chunk
             obj, word = struct.unpack("=II", self.rbuf[:8])
             size = word >> 16
+            if size < 8:  # shorter than its own header: the same bytes would be read for ever
+                raise WaylandError(f"a malformed event header (size {size})")
             while len(self.rbuf) < size:
                 chunk = self.sock.recv(65536)
                 if not chunk:

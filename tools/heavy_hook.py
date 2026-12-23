@@ -22,7 +22,7 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parent.parent
 # Where a command may start: the line's start, after a separator or in $( ), behind assignments and wrappers.
 START = (r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*"
-         r"(?:(?:nice|ionice|nohup|command|env|time|timeout|taskset|setsid|stdbuf|exec)\s+(?:-\S+\s+|[\d.,:-]+[smh]?\s+|\w+=\S*\s+)*)*"
+         r"(?:(?:nice|ionice|nohup|command|env|time|timeout|taskset|setsid|stdbuf|exec)\s+(?:-\S+\s+|\d[\d.,:-]*[smh]?\s+|\w+=\S*\s+)*)*"
          r"(?:\S*/)?")
 HEAVY = re.compile(START + r"(?:"
                    r"cargo\s+(?:\+\S+\s+)?(?:build|b|test|t|bench|check|c|clippy|run|r|install|nextest|doc)\b"

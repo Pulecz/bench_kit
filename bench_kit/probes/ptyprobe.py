@@ -133,8 +133,9 @@ class _Screen(pyte.Screen):
         """`CSI Pn I` (CHT, ECMA-48 8.3.10): Pn tab stops forward, Pn absent or 0 meaning 1; past the last stop the
         cursor stops at the last column, as pyte's own `tab()` does."""
         if not private:
-            for _ in range(min(count or 1, self.columns)):
-                self.tab()
+            ahead = sorted(stop for stop in self.tabstops if stop > self.cursor.x)
+            count = min(count or 1, self.columns)
+            self.cursor.x = ahead[count - 1] if count <= len(ahead) else self.columns - 1
 
     def backward_tab(self, count=None, *rest, private=False):
         """`CSI Pn Z` (CBT, ECMA-48 8.3.7): Pn tab stops back, Pn absent or 0 meaning 1; with no stop to the left the
@@ -142,8 +143,9 @@ class _Screen(pyte.Screen):
         column 33 from 37 on its status row, and pyte drew the name after the old text (`selected filbnfo-viewer`)."""
         if private:
             return
-        for _ in range(min(count or 1, self.columns)):
-            self.cursor.x = max((stop for stop in self.tabstops if stop < self.cursor.x), default=0)
+        behind = sorted((stop for stop in self.tabstops if stop < self.cursor.x), reverse=True)
+        count = min(count or 1, self.columns)
+        self.cursor.x = behind[count - 1] if count <= len(behind) else 0
 
     def repeat_char(self, count=None, *rest, private=False):
         """`CSI Pn b` (REP, ECMA-48 8.3.103): the last graphic character drawn is drawn Pn more times, Pn absent or 0
@@ -167,7 +169,7 @@ class _Screen(pyte.Screen):
 # A DCS string (ECMA-48 Device Control String) starts with ESC P or C1 U+0090. It ends at ST (ESC \ or U+009C), at
 # BEL (unda's handoff), at CAN or SUB (they abort any control string, VT500), or at an ESC that starts something
 # else (that ESC then goes to pyte).
-_DCS_START = re.compile("\x1bP|\x90")
+_DCS_START = re.compile("\x1bP|\x90|\x1b\\]|\x9d")  # and OSC's ESC ] or U+009D, see `_Stream`
 _DCS_END = re.compile("\x1b\\\\|\x1b|[\x9c\x07\x18\x1a]")
 
 
@@ -175,6 +177,14 @@ _DCS_END = re.compile("\x1b\\\\|\x1b|[\x9c\x07\x18\x1a]")
 # CSI cut off at the end of a chunk (held until the next one shows its final byte).
 _CSI = re.compile("(?:\x1b\\[|\x9b)([\x30-\x3f]*)([\x20-\x2f]*)([\x40-\x7e])")
 _CSI_CUT = re.compile("(?:\x1b\\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*\\Z")
+_CSI_REST = re.compile("[\x20-\x3f]*")  # what may come before the final byte of one that is dropped
+
+# Limits against a program that floods the terminal (T-185); no program measured so far came near one.
+SEQUENCE_MAX = 4096  # characters of one CSI or OSC: a longer CSI is dropped, of a longer OSC (a title) the start is kept
+CHUNK_CPU_S = 1.0  # processor time one chunk may take to draw, its lock held: 64 KiB of text or colours take 0.02 to 0.07 s,
+#                    of full-screen repeats 41 s, and of alignment patterns 82 s
+PIECE = 256  # characters drawn between two looks at that clock
+QUEUE_MAX = 16 << 20  # bytes read and not drawn yet: then the reader waits, and the program with it, as at a slow terminal
 
 
 def _unparsed(params, final):
@@ -183,7 +193,7 @@ def _unparsed(params, final):
     `CSI = flags ; mode u` and `CSI < n u`: pyte drew `0;1u` and `u`); kitty's `CSI ? u` (the flags query) and
     `CSI > flags u`; modifyOtherKeys' `CSI > Pp ; Pv m` (pyte read it as SGR, underline and faint); XTerm's
     `CSI > Ps T` (pyte would read it as a scroll down). A terminal that does not know a sequence ignores it."""
-    if params[:1] in ("<", "="):
+    if params[:1] in ("<", "=") or len(params) > SEQUENCE_MAX:
         return True
     return (params[:1] == ">" and final in "umT") or (params[:1] == "?" and final == "u")
 
@@ -194,7 +204,9 @@ class _Stream(pyte.ByteStream):
     is dropped here before pyte sees it, the way a text-only terminal leaves those cells; `dcs_strings` counts them
     (D-107). Done on the decoded text: a raw byte 0x90 is a UTF-8 continuation byte, U+0090 is the C1 control.
     Then the CSI forms pyte cannot parse are dropped (`_unparsed`, D-117), `S` / `T` reach the screen's scroll, and
-    the tab moves, REP, HPA and DECST8C reach the screen's own handlers (D-118)."""
+    the tab moves, REP, HPA and DECST8C reach the screen's own handlers (D-118).
+    An OSC string (a title, a link) goes to pyte whole once it ended, cut at SEQUENCE_MAX: pyte would keep one that never ends, and
+    would take the text after an empty one for its own."""
 
     csi = {**pyte.ByteStream.csi, "S": "scroll_up", "T": "scroll_down", "I": "forward_tab", "Z": "backward_tab",
            "b": "repeat_char", "`": "column_absolute", "W": "set_tab_every_8_columns"}
@@ -204,18 +216,32 @@ class _Stream(pyte.ByteStream):
     def __init__(self, screen):
         super().__init__(screen)
         self.in_dcs = False
+        self.osc = None  # the text of an open OSC string so far
+        self.in_csi = False  # inside a CSI over the limit: dropped up to its final byte
         self.held = ""  # a trailing ESC, held until the next chunk shows what it starts
         self.dcs_strings = 0
 
     def feed(self, data):
         text = self.utf8_decoder.decode(data) if self.use_utf8 else "".join(map(chr, data))
-        pyte.Stream.feed(self, self._skip_csi(self._skip_dcs(self.held + text)))
+        text = self._skip_csi(self._skip_dcs(self.held + text))
+        start = time.thread_time()
+        for i in range(0, len(text), PIECE):  # pyte keeps its place between two feeds
+            pyte.Stream.feed(self, text[i:i + PIECE])
+            if time.thread_time() - start > CHUNK_CPU_S:
+                raise RuntimeError(f"the program floods the terminal: a chunk of {len(data)} bytes took over {CHUNK_CPU_S:g} s to draw")
 
     def _skip_csi(self, text):
         """Drop each CSI pyte would misdraw (D-117); hold a CSI cut off at the chunk's end, ahead of any ESC that
         `_skip_dcs` holds, so the next chunk completes it before it is judged."""
+        if self.in_csi and text:
+            at = _CSI_REST.match(text).end()
+            if at == len(text):
+                return ""
+            text, self.in_csi = text[at + ("\x40" <= text[at] <= "\x7e"):], False
         cut = _CSI_CUT.search(text)
-        if cut:
+        if cut and len(cut.group()) > SEQUENCE_MAX:
+            text, self.in_csi = text[:cut.start()], True
+        elif cut:
             text, self.held = text[:cut.start()], cut.group() + self.held
         if "\x1b[" not in text and "\x9b" not in text:
             return text
@@ -227,6 +253,8 @@ class _Stream(pyte.ByteStream):
         while i < n:
             if self.in_dcs:
                 m = _DCS_END.search(text, i)
+                if self.osc is not None:
+                    self.osc += text[i:m.start() if m else n][:SEQUENCE_MAX - len(self.osc)]
                 if m is None:
                     break
                 if m.group() == "\x1b":
@@ -237,6 +265,9 @@ class _Stream(pyte.ByteStream):
                 else:
                     i = m.end()
                 self.in_dcs = False
+                if self.osc and self.osc[0] not in "RP":  # those two are the Linux console's palette: pyte draws their digits
+                    out.append(f"\x1b]{self.osc}\x07")
+                self.osc = None
                 continue
             m = _DCS_START.search(text, i)
             if m is None:
@@ -246,7 +277,10 @@ class _Stream(pyte.ByteStream):
                 out.append(rest)
                 break
             out.append(text[i:m.start()])
-            self.dcs_strings += 1
+            if m.group() in ("\x1b]", "\x9d"):
+                self.osc = ""
+            else:
+                self.dcs_strings += 1
             self.in_dcs = True
             i = m.end()
         return "".join(out)
@@ -318,7 +352,8 @@ class PtyProbe:
         self.screen = _Screen(cols, rows)
         self.stream = _Stream(self.screen)
         self.row_cache = _Rows(self.screen)
-        self.chunks = queue.Queue()
+        self.chunks, self.queued, self.room = queue.Queue(), 0, threading.Condition()  # `queued`: the bytes in `chunks`
+        self.done = False  # `close` gives the terminal back: the reader takes nothing more from it
         self.lock = threading.RLock()  # reentrant: a caller may hold it around has() or lines_with(), which take it
         self.changed = threading.Condition(self.lock)
         self.last_stamp = 0
@@ -360,7 +395,11 @@ class PtyProbe:
         if cpus:
             os.sched_setaffinity(0, cpus)
         tail = b""
-        while True:  # once `close` cleared `alive`: what is there already is still read, then the thread ends
+        while not self.done:  # once `close` cleared `alive`: what is there already is still read, then the thread ends
+            if self.queued > QUEUE_MAX:
+                with self.room:
+                    self.room.wait_for(lambda: self.queued <= QUEUE_MAX or self.error, 0.2)
+                continue
             r, _, _ = select.select([self.fd], [], [], 0.2 if self.alive else 0)
             if not r:
                 if self.alive:
@@ -390,6 +429,10 @@ class PtyProbe:
                 except OSError:
                     pass
             tail = scan[-16:]
+            if self.error:  # nothing is drawn any more, so nothing is kept
+                continue
+            with self.room:
+                self.queued += len(data)
             self.chunks.put((at, data))
         self.chunks.put(None)
 
@@ -402,6 +445,9 @@ class PtyProbe:
                     self.changed.notify_all()
                 return
             at, data = item
+            with self.room:
+                self.queued -= len(data)
+                self.room.notify()
             with self.changed:
                 try:
                     self.stream.feed(data)
@@ -409,10 +455,13 @@ class PtyProbe:
                     self.error = f"{type(e).__name__}: {e} (at byte {self.bytes_in})"
                     self.alive = False
                     self.changed.notify_all()
-                    return
+                    break
                 self.bytes_in += len(data)
                 self.last_stamp = at
                 self.changed.notify_all()
+        with self.room:  # after an error: what waits to be drawn is let go of
+            self.chunks, self.queued = queue.Queue(), 0
+            self.room.notify()
 
     @property
     def dcs_strings(self):
@@ -534,6 +583,7 @@ class PtyProbe:
         for th in (self.reader, self.renderer):  # bounded: a process that outlived the program may still write to this terminal
             if th is not threading.current_thread():
                 th.join(1.0)
+        self.done = True
         for fd in (self.fd, self.pidfd):
             try:
                 os.close(fd)

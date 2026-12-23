@@ -10,8 +10,8 @@ mapping holds the memory.
 import os
 import time
 from collections import defaultdict
-from pathlib import Path
 
+from .. import procfs
 from ..rig import comm
 from .procstat import again, timed, used
 
@@ -32,8 +32,8 @@ def thread_ticks(pids):
     for pid in pids:
         for tid in _tids(pid):
             try:
-                name = Path(f"/proc/{pid}/task/{tid}/comm").read_text().strip()
-                f = Path(f"/proc/{pid}/task/{tid}/stat").read_text().rsplit(")", 1)[1].split()
+                name = procfs.text(f"/proc/{pid}/task/{tid}/comm").strip()
+                f = procfs.text(f"/proc/{pid}/task/{tid}/stat").rsplit(")", 1)[1].split()
             except OSError:
                 continue
             out[(tid, f"{comm(pid)}/{name}")] += int(f[11]) + int(f[12])  # utime, stime
@@ -81,8 +81,8 @@ def mappings(pids, top=18):
     by, split, anon = defaultdict(int), defaultdict(int), []
     for pid in pids:
         try:
-            lines = Path(f"/proc/{pid}/smaps").read_text().splitlines()
-            roll = Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines()
+            lines = procfs.text(f"/proc/{pid}/smaps").splitlines()
+            roll = procfs.text(f"/proc/{pid}/smaps_rollup").splitlines()
         except OSError:
             continue
         name, size = None, 0

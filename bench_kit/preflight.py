@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import marker
+from . import clean, marker, procfs
 from .rig import comm
 
 
@@ -45,7 +45,7 @@ def cpu_hogs(window=1.0, limit=0.25):
         for p in Path("/proc").iterdir():
             if p.name.isdigit():
                 try:
-                    f = (p / "stat").read_text().rsplit(")", 1)[1].split()
+                    f = procfs.text(p / "stat").rsplit(")", 1)[1].split()
                     out[int(p.name)] = int(f[11]) + int(f[12])
                 except (OSError, IndexError):
                     pass
@@ -88,7 +88,7 @@ def busy_cores(seconds=2.0):
     """Cores busy over `seconds`, from /proc/stat (user, nice, system, irq, softirq, steal): what is running now,
     where load1 is the last minute's average (13.28 on cpus idle for a minute after a build, blik 2026-10-11)."""
     def read():
-        f = [int(x) for x in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
+        f = [int(x) for x in procfs.text("/proc/stat").split("\n", 1)[0].split()[1:9]]
         return f[0] + f[1] + f[2] + f[5] + f[6] + f[7]
     a, t0 = read(), time.monotonic()
     time.sleep(seconds)
@@ -164,6 +164,6 @@ def passed(rows):
     return all(r.ok or r.level != "fail" for r in rows)
 
 
-def report(rows, out=print):
+def report(rows, out=clean.say):
     for r in rows:
         out(f"  {'ok  ' if r.ok else ('FAIL' if r.level == 'fail' else 'warn')}  {r.msg}" + ("" if r.ok or not r.fix else f"   -> {r.fix}"))

@@ -25,6 +25,8 @@ declares `# capture:` (D-025) gets `cap `, not a verdict, when one side was read
 
 What is different in use:
 - A still screen gives no samples. `last()` holds the newest one, also after `clear()`.
+- It keeps 2 GiB of pictures (`room`), 258 of a 1080p screen: an older sample keeps its time and numbers, its picture is None.
+  `clear()` before each measurement, and read the samples soon after it.
 - It keeps nothing busy: no frame, no copy. `hold()` / `resume()` exist for the same calls in a driver; after `resume` the
   first sample is the screen as it is then.
 - Frames that follow each other at the display's rate are read as long as the driver keeps up with the pictures. `starved`
@@ -49,6 +51,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import wayland as wl
+from .region import ROOM, let_go
 
 KIT = Path(__file__).resolve().parents[2]
 CHILD = ("import sys; sys.path.insert(0, sys.argv[1]); from bench_kit.probes import frames; "
@@ -100,9 +103,9 @@ def to_gray(raw, fmt, w, h, stride, flip=False):
 class FrameProbe(threading.Thread):
     """The driver's side (module doc). Start it, wait for `armed`, end it with `stop.set()` and `join()`."""
 
-    def __init__(self, region, env=None, keep=20000):
+    def __init__(self, region, env=None, keep=20000, room=ROOM):
         super().__init__(daemon=True)
-        self.region, self.env, self.keep = tuple(int(v) for v in region), env, keep
+        self.region, self.env, self.keep, self.room = tuple(int(v) for v in region), env, keep, room
         self.lock = threading.Lock()
         self.samples, self._last = [], None
         self.stop, self.armed, self.held = threading.Event(), threading.Event(), threading.Event()
@@ -203,8 +206,7 @@ class FrameProbe(threading.Thread):
             with self.lock:
                 self._last = s
                 self.samples.append(s)
-                if len(self.samples) > self.keep:
-                    del self.samples[: self.keep // 2]
+                let_go(self.samples, self.keep, self.room)
             self.frames += 1
             self.armed.set()
         elif kind == "buffer":

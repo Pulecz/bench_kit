@@ -156,8 +156,10 @@ class SecondJudge(unittest.TestCase):
         d = tmpdir()
         try:
             files = {}
+            names = {f"{c} {side}" for c in ("rel", "g80", "gallery") for side in "AB"}
             for part in gzip.decompress((REPO / "tests" / "fixtures" / "parity2.csv.gz").read_bytes()).decode().split("== ")[1:]:
                 name, _, text = part.partition("\n")
+                self.assertIn(name, names)  # a file name out of a fixture is not taken on trust
                 files[name] = d / (name.replace(" ", "-") + ".csv")
                 files[name].write_text(text)
             pairs = [([files[f"{c} A"]], [files[f"{c} B"]]) for c in ("rel", "g80", "gallery")]

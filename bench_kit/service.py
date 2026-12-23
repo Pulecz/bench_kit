@@ -24,25 +24,80 @@ the point's arguments and environment, waited for until it answers, measured whi
 What a server says about itself (tokens per second, layers on the GPU) is the consumer's to read (D-001).
 """
 import http.client
+import io
 import os
 import signal
 import subprocess
 import time
+import types
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import clean
+from . import clean, ownership, procfs
 from .probes import gpumem
 from .probes.procstat import Tree
 
 LOOK_S = 0.05
+TAIL = 1 << 16  # bytes of a log's end that a message is made from
+
+
+class _Clocked(io.RawIOBase):
+    """The bytes of one answer, and no wait for more once `end` is past."""
+
+    def __init__(self, sock, end):
+        super().__init__()
+        self.sock, self.raw, self.end = sock, sock.makefile("rb", buffering=0), end
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        left = self.end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the answer took too long")
+        self.sock.settimeout(left)
+        return self.raw.readinto(buffer)
+
+    def close(self):
+        self.raw.close()
+        super().close()
+
+
+class _ClockedHTTP(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+    """urllib's `timeout` is for each read of the socket, so an answer in drops had no end. http.client reads the headers and the
+    size of each part by itself, so the clock is put under it: every byte comes through `_Clocked` (as auditer does it)."""
+
+    def __init__(self, seconds):
+        super().__init__()
+        self.end = time.monotonic() + seconds
+
+    def _connection(self, kind):
+        def connect(host, **options):
+            connection = kind(host, **options)
+            connection.response_class = self._response
+            return connection
+        return connect
+
+    def _response(self, sock, *args, **options):
+        reader = io.BufferedReader(_Clocked(sock, self.end))
+        return http.client.HTTPResponse(types.SimpleNamespace(makefile=lambda mode: reader), *args, **options)
+
+    def http_open(self, req):
+        return self.do_open(self._connection(http.client.HTTPConnection), req)
+
+    def https_open(self, req):
+        return self.do_open(self._connection(http.client.HTTPSConnection), req, context=self._context)
+
+
+def _open(url, seconds):
+    return urllib.request.build_opener(_ClockedHTTP(seconds)).open(url, timeout=seconds)
 
 
 def answers(url, timeout=5):
-    """True when `url` answers with HTTP 200 now."""
+    """True when `url` answers with HTTP 200 within `timeout` seconds."""
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        with _open(url, timeout) as r:
             return r.status == 200
     except urllib.error.HTTPError as e:  # 503 while a model loads
         e.close()
@@ -54,7 +109,7 @@ def answers(url, timeout=5):
 def listens(url, timeout=5):
     """True when anything at all answers at `url`, an error page too."""
     try:
-        urllib.request.urlopen(url, timeout=timeout).close()
+        _open(url, timeout).close()
     except urllib.error.HTTPError as e:
         e.close()
     except http.client.HTTPException:  # it speaks something else, but it is there
@@ -70,7 +125,7 @@ def _group(pgid):
     for p in Path("/proc").iterdir():
         if p.name.isdigit():
             try:
-                f = (p / "stat").read_text().rsplit(")", 1)[1].split()
+                f = procfs.text(p / "stat").rsplit(")", 1)[1].split()
             except OSError:
                 continue
             if int(f[2]) == pgid and f[0] not in "ZX":
@@ -91,13 +146,17 @@ class Service:
     def _tail(self):
         if not self.log:
             return "no log asked for"
-        end = clean.text(self.log.read_text(errors="replace"), self.redact)
+        with open(self.log, "rb") as fh:
+            fh.seek(max(0, os.fstat(fh.fileno()).st_size - TAIL))
+            end = clean.text(fh.read(TAIL).decode(errors="replace"), self.redact)
         return "its log ends: " + " | ".join(end.splitlines()[-5:])[-600:]
 
     def start(self):
         if self.url() if callable(self.url) else listens(self.url):
             raise RuntimeError(f"service: {self.url} answers before {self.argv[0]} was started: another server is there")
-        out = open(self.log, "wb") if self.log else subprocess.DEVNULL
+        if self.log and self.log.is_file() and not self.log.is_symlink():
+            self.log.unlink()  # a new file, so that its mode is the one below
+        out = open(self.log, "wb", opener=ownership.closed) if self.log else subprocess.DEVNULL  # cleaned at the end
         t0 = time.monotonic()
         try:
             self.proc = subprocess.Popen(self.argv, env=self.env, cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=out,
@@ -107,9 +166,13 @@ class Service:
                 out.close()
         self.pid = self.proc.pid
         try:
-            while not self._up():
-                if self._exited():
-                    raise RuntimeError(f"service: {self.argv[0]} ended before it answered; {self._tail()}")
+            while True:
+                up = self._up()
+                if self._exited():  # asked after the answer too: another server on that port answers for one that could not start
+                    raise RuntimeError(f"service: {self.argv[0]} ended " + (
+                        "and another program answers in its place" if up else "before it answered") + f"; {self._tail()}")
+                if up:
+                    break
                 if time.monotonic() - t0 > self.timeout:
                     raise RuntimeError(f"service: {self.argv[0]} did not answer within {self.timeout:g} s; {self._tail()}")
                 time.sleep(LOOK_S)

@@ -2,7 +2,7 @@
 """`probes.photon`'s trust run (T-114, D-095; DESIGN 13): keys into the test client on the kit's headless rig, the
 probe outside, judged against the bar fixed before the run.
 
-    python -I tools/photon_check.py OUTDIR [--n 100] [--mode WxH@RHz] [--force]
+    python -I tools/photon_check.py OUTDIR [--n 100] [--mode WxH@RHz] [--host LABEL] [--force]
 
 For n keys per X in {0, 1, 2, 5, 10} ms, shuffled, 30-80 ms random gaps: t0 = CLOCK_MONOTONIC just before the press
 is written; the client's `t_recv`, `t_commit` and own presented time `t_pres` (`tools/photon_client.py`); the probe's
@@ -11,12 +11,11 @@ first sample after t0 that shows the client's new level (`t1`, its receive time,
 - X = 0 against X = 1 on t1 - t0: Mann-Whitney p < 0.01 (judged at n >= 9 per side; a smaller run says "not judged");
 - the presentation clock is CLOCK_MONOTONIC in the client and the probe; per key t0 < t_recv <= t_commit <= t_pres
   <= t1; the probe's receive times never go back; every key complete.
-Writes OUTDIR/keys.csv, OUTDIR/client.log, OUTDIR/meta.json; prints each check and the verdict; exit 0 PASS, 1 FAIL,
+Writes OUTDIR/keys.csv, OUTDIR/client.log, OUTDIR/meta.json (the box by the --host label only); prints each check and the verdict; exit 0 PASS, 1 FAIL,
 2 when the run itself broke (no window, no probe).
 """
 import csv
 import json
-import platform
 import queue
 import random
 import shutil
@@ -30,7 +29,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT))
-from bench_kit import clean, rig, vkbd  # noqa: E402
+from bench_kit import clean, labels, ownership, rig, vkbd  # noqa: E402
 from bench_kit.compare import mwu_p  # noqa: E402
 from bench_kit.probes import photon  # noqa: E402
 
@@ -109,11 +108,12 @@ def main(argv):
     out = Path(argv[0])
     n = int(argv[argv.index("--n") + 1]) if "--n" in argv else 100
     mode = argv[argv.index("--mode") + 1] if "--mode" in argv else None
+    host = argv[argv.index("--host") + 1] if "--host" in argv else "not recorded"
     out.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="bench-kit-photon-"))
     r = rig.Rig("photon", scratch / "scratch", force="--force" in argv)
     client, probe, kb = None, None, None
-    log = open(out / "client.log", "w")
+    log = open(out / "client.log", "w", opener=ownership.closed)
     try:
         st = r.up(gui=True, dbus=False, mode=mode)
         env, sock = r.env_for("photon", fresh=True), st["gui"]["swaysock"]
@@ -177,19 +177,19 @@ def main(argv):
         reads = [s[0] for s in probe.snapshot()]
         backs = sum(1 for a, b in zip(reads, reads[1:]) if b < a)
         checks, ok = judge(rows, clock_client, probe.clock_id, backs)
-        meta = {"host": platform.node(), "mode": st["gui"]["mode"], "render_node": st["gui"]["render_node"],
+        meta = {"host": host, "mode": st["gui"]["mode"], "render_node": st["gui"]["render_node"],
                 "window": rect, "region": region, "n_per_x": n, "keys": len(rows), "probe_frames": probe.frames,
                 "clock_client": clock_client, "clock_probe": probe.clock_id, "load": r.load,
                 "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "checks": [[c, t] for c, t in checks],
                 "verdict": "PASS" if ok else "FAIL"}
-        (out / "meta.json").write_text(json.dumps(clean.doc(meta), indent=1) + "\n")
+        (out / "meta.json").write_text(json.dumps(labels.record(clean.doc(meta), labels.pick(None)[0]), indent=1) + "\n")
         fields = ["i", "x_ms", "t0", "seq", "t_recv", "t_commit", "t_pres", "refresh_ns", "flags", "t_pres_seen",
                   "discarded", "t1", "t1_stamp", "level"]
         with open(out / "keys.csv", "w", newline="") as fh:
             w = csv.DictWriter(fh, fields)
             w.writeheader()
             w.writerows(rows)
-        print(f"photon-check {platform.node()}: mode {meta['mode']}, {len(rows)} keys, {probe.frames} probe frames, "
+        print(f"photon-check {host}: mode {meta['mode']}, {len(rows)} keys, {probe.frames} probe frames, "
               f"load before {(r.load or {}).get('before', {}).get('foreign_own_l3')} foreign cores")
         for c, t in checks:
             print(f"  [{'PASS' if c else 'FAIL' if c is False else 'info'}] {t}")

@@ -19,13 +19,14 @@ import statistics
 import sys
 from pathlib import Path
 
-from . import compare, results
+from . import clean, compare, results
 from .probes import disturb
 
 
 def gate(paths, parity=None):
     """(gated: any CSV's manifest says a headless rig under a gated or absent profile, metrics with a parity
-    PASS in `parity` (a parity.json path), the gated files' names). The record decides, never the caller."""
+    PASS in `parity` (a parity.json path), the gated files' names). The record decides, never the caller; a CSV without one is
+    in `unknown`."""
     gated, names = False, []
     for p in paths:
         m = compare.manifest_of(p) or {}
@@ -39,6 +40,19 @@ def gate(paths, parity=None):
         doc = json.loads(Path(parity).read_text())
         passed = {k for k, v in doc["metrics"].items() if v["status"] == "PASS"}
     return gated, passed, names
+
+
+def unknown(paths):
+    """The names of the CSVs whose record does not say what they were measured on: no manifest, or one of a program with
+    a window that names no rig (its bench writes it) and no profile that keeps the results local."""
+    out = []
+    for p in paths:
+        m = compare.manifest_of(p) or {}
+        rig, profile = m.get("rig"), m.get("profile")
+        kind = rig.get("kind") if isinstance(rig, dict) else rig
+        if not (kind or m.get("kind") == "cli" or (isinstance(profile, dict) and profile.get("publish") == "local")):
+            out.append(Path(p).name)
+    return out
 
 
 def untrusted(data, fits, metric, key):
@@ -86,7 +100,7 @@ def rename_rows(rows, rename):
     return rows
 
 
-def table(paths, metrics=None, out=print, parity=None, rename=None, fit=None):
+def table(paths, metrics=None, out=clean.say, parity=None, rename=None, fit=None):
     """Medians per (contender, condition) from long CSVs; metric columns from the data when not given.
     Opens with the D-011 banner when a CSV is a gated headless run (`gate`). `rename`: old metric names
     mapped to new ones on load (`rename_rows`); the gate still reads every CSV's manifest. Returns (data,
@@ -109,14 +123,19 @@ def table(paths, metrics=None, out=print, parity=None, rename=None, fit=None):
                 f"no parity PASS for: {', '.join(blocked)}")
         else:
             out(f"publishable: headless run with a parity PASS for every metric shown ({Path(parity).name})")
+    blind = unknown(paths)
+    if blind:
+        out(f"NOT PUBLISHABLE: no manifest, or one that names no rig, beside {', '.join(blind)}: nothing says what the run was "
+            "measured on")
+    cell = clean.cell
     fits = compare.merge_fit(compare.header_fit(paths), fit)
     keys = sorted({k for m in data.values() for k in m}, key=lambda k: (k[1], k[0]))
-    out("| contender | condition | n | " + " | ".join(cols) + " |")
+    out("| contender | condition | n | " + " | ".join(map(cell, cols)) + " |")
     out("|---|---|---|" + "---|" * len(cols))
     for k in keys:
         n = max(len(data.get(m, {}).get(k, [])) for m in cols)
-        out(f"| {k[0]} | {k[1]} | {n} | " + " | ".join(
-            "-" if med(data.get(m, {}).get(k, [])) is None else f"{med(data[m][k]):.3f}{untrusted(data, fits, m, k)}"
+        out(f"| {cell(k[0])} | {cell(k[1])} | {n} | " + " | ".join(
+            "-" if med(data.get(m, {}).get(k, [])) is None else f"{med(data[m][k]):.3f}{cell(untrusted(data, fits, m, k))}"
             for m in cols) + " |")
     for (metric, contender, cond), n in sorted(invalid.items()):
         out(f"- invalid: {contender} {cond} {metric}: {n} row(s)")
@@ -128,7 +147,7 @@ def table(paths, metrics=None, out=print, parity=None, rename=None, fit=None):
     return data, invalid, versions
 
 
-def levers(data, pairs, metric, cond, out=print, fit=None):
+def levers(data, pairs, metric, cond, out=clean.say, fit=None):
     """pairs = [(candidate, baseline)]: the median delta in the metric's unit, and the factor. `fit` as `compare.parse_fit` takes
     it: a side that showed the wrong picture is named on the line."""
     fits = compare.parse_fit(fit)
@@ -168,7 +187,7 @@ def main(argv=None):
         fit = argv[i + 1]
         argv = argv[:i] + argv[i + 2:]
     if not argv:
-        print(__doc__)
+        clean.say(__doc__)
         return 2
     table(argv, metrics, parity=parity, rename=rename, fit=fit)
     return 0

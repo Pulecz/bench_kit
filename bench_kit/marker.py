@@ -25,19 +25,25 @@ and an optional ETA and cpu list.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import clean, ownership, procfs
+
 KINDS = ("timed", "busy", "plan")
 FREE, TIMED, BUSY, PLAN = 0, 3, 4, 5
 PLAN_HOURS = 4
+INTERPRETER = re.compile(r"python[0-9.]*|sh|bash|dash|zsh|node|perl|ruby")
+KEYS = {"kind", "project", "what", "pid", "start_time", "boot_id"}  # what makes a JSON file a mark
 
 
 def mark_dir():
-    """The marks' directory (0700), made on first use; a box without a user runtime dir fails loudly."""
+    """The marks' directory (0700), made on first use; a box without a user runtime dir fails loudly, and so does a directory
+    that others can write to: a mark stops other sessions, and a stale one is deleted."""
     if os.environ.get("BENCH_KIT_MARK_DIR"):
         d = Path(os.environ["BENCH_KIT_MARK_DIR"])
     else:
@@ -46,12 +52,14 @@ def mark_dir():
             raise SystemExit(f"marker: {run} does not exist (no user runtime dir); set BENCH_KIT_MARK_DIR")
         d = run / "bench_kit"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not ownership.mine(d):
+        raise SystemExit(f"marker: {d} must be a directory of yours that nobody else can write to")
     return d
 
 
 def _stat(pid):
     try:
-        s = Path(f"/proc/{pid}/stat").read_text()
+        s = procfs.text(f"/proc/{pid}/stat")
     except OSError:
         return None
     return s[s.rindex(")") + 2:].split()
@@ -64,7 +72,7 @@ def start_time(pid):
 
 
 def boot_id():
-    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    return procfs.text("/proc/sys/kernel/random/boot_id").strip()
 
 
 def ancestors(pid=None):
@@ -83,7 +91,7 @@ def session_pid(pid=None):
     pid = pid or os.getpid()
     for p in sorted(ancestors(pid) - {pid}, key=lambda q: -(start_time(q) or 0)):
         try:
-            if Path(f"/proc/{p}/comm").read_text().strip() == "claude":
+            if procfs.text(f"/proc/{p}/comm").strip() == "claude":
                 return p
         except OSError:
             continue
@@ -150,7 +158,7 @@ def is_live(doc):
 def live(project=None, stale=None):
     """The live marks of others (each doc with its `file` name): not held by this process or its ancestors, not of
     `project` when given.
-    Stale and unreadable files are removed; their names go to the `stale` list when one is passed."""
+    A stale mark is removed, its name goes to the `stale` list when one is passed. A file that is no mark stays, unread."""
     mine = ancestors()
     out = []
     for p in sorted(mark_dir().glob("*.json")):
@@ -158,7 +166,9 @@ def live(project=None, stale=None):
             doc = json.loads(p.read_text())
         except (OSError, ValueError):
             doc = None
-        if not isinstance(doc, dict) or not is_live(doc):
+        if not isinstance(doc, dict) or not KEYS <= set(doc):
+            continue
+        if not is_live(doc):
             p.unlink(missing_ok=True)
             if stale is not None:
                 stale.append(p.name)
@@ -194,14 +204,14 @@ def plan_main(argv):
     path = mark_dir() / f"plan-{a.project}-{holder}.json"
     if a.end:
         if not path.exists():
-            print(f"no plan mark of {a.project} held by pid {holder}")
+            clean.say(f"no plan mark of {a.project} held by pid {holder}")
             return 1
         drop(path)
-        print(f"plan ended: {a.project}")
+        clean.say(f"plan ended: {a.project}")
         return 0
     until = until_ts(a.until) if a.until else time.time() + PLAN_HOURS * 3600
     put("plan", a.project, a.start, pid=holder, name=path.stem, until=until)
-    print(f"plan on: {a.project}, held by pid {holder} until {time.strftime('%H:%M', time.localtime(until))}: {a.start}")
+    clean.say(f"plan on: {a.project}, held by pid {holder} until {time.strftime('%H:%M', time.localtime(until))}: {a.start}")
     return 0
 
 
@@ -215,14 +225,22 @@ def main(argv=None):
     gone = []
     marks = live(a.project, gone)
     for name in gone:
-        print(f"removed a stale mark: {name}")
+        clean.say(f"removed a stale mark: {name}")
     for m in marks:
-        print(describe(m))
+        clean.say(describe(m))
     rc = status(marks)
-    print({FREE: "free: no other check holds the machine", TIMED: "a timed run is live: start nothing heavy; wait or ask the owner",
+    clean.say({FREE: "free: no other check holds the machine", TIMED: "a timed run is live: start nothing heavy; wait or ask the owner",
            PLAN: "a bench plan is on: start nothing heavy; wait for its end or ask the owner",
            BUSY: "busy checks only: a timed run waits for them"}[rc])
     return rc
+
+
+def program(cmd):
+    """What a mark says about a command: its program's name, and the script's for an interpreter. Never an argument: a mark is
+    read by every session and goes into other projects' records, and an argument can be a password."""
+    name = Path(cmd[0]).name
+    script = next((a for a in cmd[1:] if not a.startswith("-")), "") if INTERPRETER.fullmatch(name) else ""
+    return f"{name} {Path(script).name}" if script and Path(script).is_file() else name
 
 
 def busy_main(argv=None):
@@ -230,7 +248,7 @@ def busy_main(argv=None):
     plan mark is live, or waits up to `--wait-min` for it to end; then returns CMD's exit code."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--" not in argv or argv.index("--") == len(argv) - 1:
-        print("usage: python -I tools/busy.py [--project P] [--wait-min N] -- CMD ...", file=sys.stderr)
+        clean.say("usage: python -I tools/busy.py [--project P] [--wait-min N] -- CMD ...", file=sys.stderr)
         return 2
     i = argv.index("--")
     ap = argparse.ArgumentParser(description="a command under a busy mark (D-022)")
@@ -244,19 +262,19 @@ def busy_main(argv=None):
             break
         if time.monotonic() >= end:
             for m in held:
-                print(f"busy: refused, a {'timed run' if m['kind'] == 'timed' else 'bench plan'} is live: {describe(m)}",
+                clean.say(f"busy: refused, a {'timed run' if m['kind'] == 'timed' else 'bench plan'} is live: {describe(m)}",
                       file=sys.stderr)
             if all(m.get("file") == f"rig-{a.project}.json" for m in held):
                 # unda's handoff 2026-11-18: its own rig's mark is held by the rig's dbus-daemon, a session of its own,
                 # so it is no ancestor of the caller. A check inside that rig is covered by the rig's timed mark.
-                print(f"busy: that is {a.project}'s own rig: a check inside it runs under the rig's timed mark, without "
+                clean.say(f"busy: that is {a.project}'s own rig: a check inside it runs under the rig's timed mark, without "
                       "busy.py; a build or a test outside the rig waits for its down",
                       file=sys.stderr)
             else:
-                print("busy: wait (--wait-min N) or ask the owner", file=sys.stderr)
+                clean.say("busy: wait (--wait-min N) or ask the owner", file=sys.stderr)
             return status(held)
         time.sleep(min(15.0, max(0.1, end - time.monotonic())))
-    with hold("busy", a.project, " ".join(cmd)):
+    with hold("busy", a.project, program(cmd)):
         try:
             return subprocess.run(cmd).returncode
         except KeyboardInterrupt:

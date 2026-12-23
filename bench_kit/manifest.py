@@ -34,15 +34,15 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from . import clean
+from . import clean, procfs
 from . import labels as label_map
 from .probes import thermal
 
 
 
-def _run(argv):
+def _run(argv, env=None):
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"? ({e.__class__.__name__})"
     return r.stdout.strip() if r.returncode == 0 else f"? (exit {r.returncode})"
@@ -50,7 +50,7 @@ def _run(argv):
 
 def _read(path, default="?"):
     try:
-        return Path(path).read_text().strip()
+        return procfs.text(path).strip()
     except OSError:
         return default
 
@@ -123,7 +123,7 @@ def _proc_ticks():
         if not d.name.isdigit():
             continue
         try:
-            st = (d / "stat").read_text()
+            st = procfs.text(d / "stat")
         except OSError:
             continue
         comm = st[st.index("(") + 1 : st.rindex(")")]
@@ -148,6 +148,34 @@ def _top_processes(n=10, secs=1.0):
     return [f"{comm} {pct:.1f}%" for pct, comm in rows[:n]]
 
 
+# What of the kernel's command line a record keeps: what can move a number. A disk's, a key's or a network's name can
+# stand in any other word (resume=, cryptdevice=, rd.luks.name=, ip=), so of those only the name before the `=` is kept.
+CMDLINE = set("""quiet splash loglevel ro rw preempt mitigations threadirqs nowatchdog nmi_watchdog watchdog split_lock_detect nosmt
+    maxcpus nr_cpus isolcpus nohz nohz_full rcu_nocbs rcu_nocb_poll irqaffinity mem memmap hugepages hugepagesz default_hugepagesz
+    transparent_hugepage numa numa_balancing amd_pstate intel_pstate cpufreq.default_governor idle tsc clocksource nohpet hpet
+    iommu amd_iommu intel_iommu pcie_aspm pci nopti pti kpti nospectre_v1 nospectre_v2 spectre_v2 spec_store_bypass_disable retbleed
+    spec_rstack_overflow l1tf mds tsx tsx_async_abort srbds mmio_stale_data gather_data_sampling reg_file_data_sampling
+    init_on_alloc init_on_free page_alloc.shuffle randomize_kstack_offset slab_nomerge audit selinux apparmor lsm security
+    cgroup_no_v1 cgroup_disable systemd.unified_cgroup_hierarchy psi nokaslr elevator noibrs noibpb schedstats nomodeset video
+    """.split())
+MODULES = {"amdgpu", "radeon", "i915", "xe", "nouveau", "nvidia", "nvidia_drm", "nvidia-drm", "nvidia_modeset", "drm", "drm_kms_helper", "usbcore",
+           "snd_hda_intel", "processor", "intel_idle", "cpuidle", "workqueue", "zswap", "nvme", "nvme_core", "pcie_aspm", "rcutree", "rcupdate", "kvm",
+           "kvm_amd", "kvm_intel"}
+
+
+def kernel_words(line):
+    """The kernel's command line for a record: the words of `CMDLINE` and of the modules in `MODULES` as they are, of any other
+    its name, and nothing of a word without a `=` that is not known."""
+    out = []
+    for word in line.split():
+        name, eq, value = word.partition("=")
+        if (name in CMDLINE or name.split(".")[0] in MODULES) and re.fullmatch(r"[\w.,:+/@-]*", value, re.A):
+            out.append(word)
+        else:
+            out.append(f"{name}=<redacted>" if eq and re.fullmatch(r"[\w.-]+", name, re.A) else "<redacted>")
+    return " ".join(out)
+
+
 def kernel():
     running = os.uname().release
     installed = _run(["pacman", "-Q", "linux"])
@@ -155,7 +183,7 @@ def kernel():
     # pacman "linux 7.2.8.arch1-2" vs uname "7.2.8-arch1-2": compare with dots and dashes unified
     norm = lambda s: re.sub(r"[.-]", "", s)  # noqa: E731
     inst_ver = installed.split()[-1] if installed and not installed.startswith("?") else "?"
-    cmdline = re.sub(r"(root=)(UUID=)?[^ ]+", r"\1<redacted>", _read("/proc/cmdline"))
+    cmdline = kernel_words(_read("/proc/cmdline"))
     return {
         "running": running,
         "installed": installed,
@@ -229,6 +257,9 @@ def _outputs():
     } for o in outs]
 
 
+SECTION_MAX = 16 << 20  # a table of names or a compiler's note is far smaller; a sparse file claims any size
+
+
 def elf_sections(path, names):
     """{name: bytes} of these sections of a 64-bit little-endian ELF file; {} for any other file. Read here, since a
     measuring box need not have binutils."""
@@ -240,14 +271,19 @@ def elf_sections(path, names):
                 return {}
             table, = struct.unpack_from("<Q", head, 0x28)
             size, count, strings = struct.unpack_from("<3H", head, 0x3A)
+            whole = os.fstat(f.fileno()).st_size  # a size in the file is a claim: nothing larger than the file is asked for
+            if size * count > whole:
+                return {}
             f.seek(table)
             raw = f.read(size * count)
             sections = [struct.unpack_from("<2I4Q", raw, i * size) for i in range(count)]
+            if sections[strings][5] > min(whole, SECTION_MAX):
+                return {}
             f.seek(sections[strings][4])
             text = f.read(sections[strings][5])
             for s in sections:
                 name = text[s[0]:text.index(b"\0", s[0])].decode("ascii", "replace")
-                if name in names and s[1] != 8:  # 8: a section without bytes in the file
+                if name in names and s[1] != 8 and s[5] <= min(whole, SECTION_MAX):  # 8: a section without bytes in the file
                     f.seek(s[4])
                     out[name] = f.read(s[5])
     except (OSError, struct.error, IndexError, ValueError):
@@ -276,10 +312,29 @@ def build_record(binary, version_argv=None):
             "compilers": compilers(binary)}
 
 
+def git_env(repo):
+    """The environment for reading a tree with git and running nothing that the tree names. Its .git/config can: a program that
+    lists changed files (core.fsmonitor), one that checks signatures, and a filter for a file that looks changed. The
+    first two are switched off, a filter of the tree's own config is replaced by `cat`, so its files read as changed; the
+    filters of the user's and the system's config stay (git-lfs)."""
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}
+    found = _run(["git", "-C", str(repo), "config", "-z", "--show-scope", "--includes", "--name-only", "--get-regexp", r"^filter\."], env)
+    words = found.split("\0")
+    own = {name.rsplit(".", 1)[0] for scope, name in zip(words[::2], words[1::2]) if scope in ("local", "worktree")}
+    pairs = [("core.fsmonitor", "false"), ("log.showSignature", "false")]
+    for name in sorted(own):
+        pairs += [(f"{name}.process", ""), (f"{name}.clean", "cat"), (f"{name}.required", "false")]
+    n = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for i, (key, value) in enumerate(pairs, n):
+        env.update({f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value})
+    return {**env, "GIT_CONFIG_COUNT": str(n + len(pairs))}
+
+
 def repo_state(repo, tested=None, version_argv=None, exported=True):
     """The project under test: its git state, and the tested binary's version, hash and age. `exported=False` reads
     git only (the driver's own revision is never the tested build)."""
-    git = lambda *a: _run(["git", "-C", str(repo), *a])  # noqa: E731
+    env = git_env(repo)
+    git = lambda *a: _run(["git", "-C", str(repo), *a], env)  # noqa: E731
     # A fleet payload has no .git (T-097): `fleet` exports the payload's describe, and a step that builds another
     # commit exports that one (a build from an archive, 2026-10-17). Set, it wins; git's own answer is kept beside it.
     described = os.environ.get("BENCH_KIT_TESTED_DESCRIBE") if exported else None
@@ -524,20 +579,20 @@ def main(argv=None):
     """`--diff A.manifest.json B.manifest.json`: what differs between two runs' rigs. Else print the rig as a run would
     record it (no run)."""
     if argv and argv[0] in ("-h", "--help"):
-        print(main.__doc__)
+        clean.say(main.__doc__)
         return 0
     if argv and argv[0] == "--diff":
         if len(argv) != 3:
-            print("manifest: want --diff A.manifest.json B.manifest.json", file=sys.stderr)
+            clean.say("manifest: want --diff A.manifest.json B.manifest.json", file=sys.stderr)
             return 2
         try:
-            print("\n".join(diff(argv[1], argv[2])) or "no difference")
+            clean.say("\n".join(diff(argv[1], argv[2])) or "no difference")
         except (OSError, ValueError) as e:
-            print(f"manifest: {e}", file=sys.stderr)
+            clean.say(f"manifest: {e}", file=sys.stderr)
             return 2
         return 0
     s, pk = static("probe", Path.cwd(), argv=argv or sys.argv)
-    print(json.dumps(labelled({**s, "now": capture("now")}, pk)[0], indent=1))
+    clean.say(json.dumps(labelled({**s, "now": capture("now")}, pk)[0], indent=1))
     return 0
 
 

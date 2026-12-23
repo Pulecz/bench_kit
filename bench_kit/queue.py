@@ -57,7 +57,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from . import box_requires, clean, manifest, marker, preflight, rig
+from . import box_requires, clean, manifest, marker, ownership, preflight, procfs, rig
 from .probes import disturb, gpuload, thermal
 
 POLL_S = 30
@@ -208,10 +208,15 @@ def _ends_by(p, at):
 
 def shell_error(argv):
     """Why the script of a `sh -c` / `bash -c` step does not parse (the shell's own -n, nothing runs), or None (T-131:
-    an apostrophe in a quoted text stopped two nights on both boxes at rc 2 after a clean dry run)."""
+    an apostrophe in a quoted text stopped two nights on both boxes at rc 2 after a clean dry run). The system's own shell is
+    asked, never the file a step names, and no start file of bash is read: a dry run runs nothing of the queue's."""
     if Path(argv[0]).name not in ("sh", "bash") or len(argv) < 3 or not (argv[1].startswith("-") and argv[1].endswith("c")):
         return None
-    r = subprocess.run([argv[0], "-n", "-c", argv[2]], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    shell = shutil.which(Path(argv[0]).name, path="/usr/bin:/bin")
+    if not shell:
+        return None
+    r = subprocess.run([shell, "-n", "-c", argv[2]], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                       env={"PATH": "/usr/bin:/bin"})
     return None if r.returncode == 0 else (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0]
 
 
@@ -264,7 +269,7 @@ def load1():
 
 def _read(path, default="?"):
     try:
-        return Path(path).read_text().strip()
+        return procfs.text(path).strip()
     except OSError:
         return default
 
@@ -273,7 +278,8 @@ def _alongside(q, s, logd):
     """Start the queue's alongside command for step `s` in its own session; its pid goes to `pids`. -> Popen or None."""
     if not q["alongside"]:
         return None
-    with open(logd / f"{s['name']}.alongside", "ab") as out, open(logd / f"{s['name']}.alongside.err", "ab") as err:
+    with open(logd / f"{s['name']}.alongside", "ab", opener=ownership.closed) as out, \
+            open(logd / f"{s['name']}.alongside.err", "ab", opener=ownership.closed) as err:
         a = subprocess.Popen(q["alongside"], stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
     with open(logd / "pids", "a") as fh:
         fh.write(f"{stamp()} {s['name']}:alongside {a.pid}\n")
@@ -300,12 +306,12 @@ def _stop(p):
 def run(q):
     """Run the steps in series; returns the exit code. Writes series.log, <step>.log, pids and summary.json."""
     logd = q["log"]
-    logd.mkdir(parents=True, exist_ok=True)
+    logd.mkdir(mode=0o700, parents=True, exist_ok=True)  # a step's log is cleaned when it ends, and read by its owner only till then
 
     pp = clean.pairs(q["redact"])
 
     def line(msg):
-        with open(logd / "series.log", "a") as fh:
+        with open(logd / "series.log", "a", opener=ownership.closed) as fh:
             fh.write(f"{stamp()} {clean.text(msg, pp)}\n")
 
     line(f"series start: queue {q['name']} ({q['file']}), {len(q['steps'])} steps"
@@ -379,7 +385,7 @@ def run(q):
                 try:
                     side = _alongside(q, s, logd)
                     a, ga = mon.mark(), (gm.mark() if gm else None)
-                    with open(logd / f"{s['name']}.log", "ab") as out:
+                    with open(logd / f"{s['name']}.log", "ab", opener=ownership.closed) as out:
                         p = subprocess.Popen(s["argv"], cwd=s["dir"], stdin=subprocess.DEVNULL, stdout=out,
                                              stderr=subprocess.STDOUT, start_new_session=True)
                     state["p"] = p
@@ -438,33 +444,33 @@ def main(argv=None):
     try:
         q = load(a.queue)
     except (ValueError, OSError, tomllib.TOMLDecodeError) as e:
-        print(e, file=sys.stderr)
+        clean.say(e, file=sys.stderr)
         return 2
     bad = problems(q)
     for s in q["steps"]:
         quiet = (f"  [quiet: under {s['quiet']['cores']} cores"
                  + (f" and load1 {s['quiet']['load1']}" if "load1" in (s["quiet"] or {}) else "")
                  + f", up to {s['quiet']['wait_min']} min]" if s["quiet"] else "")
-        print(f"{s['name']}: (cd {s['dir']} && {' '.join(s['argv'])}){quiet}" + ("  [always]" if s["always"] else ""))
+        clean.say(f"{s['name']}: (cd {s['dir']} && {' '.join(s['argv'])}){quiet}" + ("  [always]" if s["always"] else ""))
     if q["alongside"]:
-        print(f"alongside every step: {' '.join(q['alongside'])}")
+        clean.say(f"alongside every step: {' '.join(q['alongside'])}")
     if q["serves"]:
-        print(f"serves: {', '.join(q['serves'])}")
+        clean.say(f"serves: {', '.join(q['serves'])}")
     try:
         soft, stop = window(q)
         if soft or stop:
-            print(f"window, if started now: {window_text(q, soft, stop)}")
+            clean.say(f"window, if started now: {window_text(q, soft, stop)}")
     except ValueError as e:  # refuses a start; a dry run hours before the night only says it
-        print(e, file=sys.stderr)
+        clean.say(e, file=sys.stderr)
         if not a.dry_run:
             return 2
     for b in bad:
-        print(f"problem: {b}", file=sys.stderr)
+        clean.say(f"problem: {b}", file=sys.stderr)
     for w in warnings(q):
-        print(f"warning: {w}", file=sys.stderr)
+        clean.say(f"warning: {w}", file=sys.stderr)
     if bad:
         return 2
     if a.dry_run:
-        print(f"log: {q['log']}")
+        clean.say(f"log: {q['log']}")
         return 0
     return run(q)

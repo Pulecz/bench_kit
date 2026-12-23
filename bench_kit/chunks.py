@@ -53,7 +53,7 @@ POLL_S = 30
 
 
 def log(msg):
-    print(f"chunks [{time.strftime('%H:%M:%S')}]: {msg}", flush=True)
+    clean.say(f"chunks [{time.strftime('%H:%M:%S')}]: {msg}", flush=True)
 
 
 class Run:
@@ -85,19 +85,19 @@ class Run:
         return sorted(str(p) for p in self.results.glob(f"*-{self.name}-{chunk_id}.csv"))
 
     def status(self):
-        print(f"{self.name}: {self.spec.get('note', '')}")
+        clean.say(f"{self.name}: {self.spec.get('note', '')}")
         left = 0
         for c in self.spec["chunk"]:
             s = self.state["chunks"].get(c["id"])
             est = c.get("estimate_min", 0) + c.get("pause_before_min", 0)
             if s:
-                print(f"  {c['id']:16} {s['result']:8} {s['finished']}, {s.get('minutes', 0)} min" + (f"  {s['note']}" if s.get("note") else ""))
+                clean.say(f"  {c['id']:16} {s['result']:8} {s['finished']}, {s.get('minutes', 0)} min" + (f"  {s['note']}" if s.get("note") else ""))
             else:
                 left += est
-                print(f"  {c['id']:16} left     ~{est} min")
+                clean.say(f"  {c['id']:16} left     ~{est} min")
         for m in self.state.get("marks", []):
-            print(f"  MARK: {m}")
-        print(f"  about {left} min left")
+            clean.say(f"  MARK: {m}")
+        clean.say(f"  about {left} min left")
 
 
 def checks_ok(kwargs, max_wait_min):

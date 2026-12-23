@@ -145,8 +145,8 @@ def table(per):
     for metric in sorted(per):
         m = per[metric]
         n = lambda v: "-" if v is None else str(v)  # noqa: E731
-        out.append(f"| {metric} | {m['status']} | {n(m['n_a'])} | {n(m['n_b'])} | {'; '.join(m['flagged']) or '-'} "
-                   f"| {excluded_text(m['excluded'])} |")
+        out.append(f"| {clean.cell(metric)} | {m['status']} | {n(m['n_a'])} | {n(m['n_b'])} | {clean.cell('; '.join(m['flagged']) or '-')} "
+                   f"| {clean.cell(excluded_text(m['excluded']))} |")
     return out
 
 
@@ -200,22 +200,22 @@ def main(argv):
             cur.append(a)
     groups.append(cur)
     if len(groups) < 2 or len(groups) % 2 or not all(groups):
-        print(__doc__)
+        clean.say(__doc__)
         return 2
     pairs = list(zip(groups[0::2], groups[1::2]))
     for i, (a, b) in enumerate(pairs, 1):
-        print(f"pair {i}: A {', '.join(Path(p).name for p in a)} -- B {', '.join(Path(p).name for p in b)}")
+        clean.say(f"pair {i}: A {', '.join(Path(p).name for p in a)} -- B {', '.join(Path(p).name for p in b)}")
     try:
         per = verdict(pairs, skip, tol, cap, fit=fit)
     except ValueError as e:
-        print(f"refused: {e}")
+        clean.say(f"refused: {e}")
         return 2
     texts = [compare.report(a, b, skip=skip, tolerance=tol, capture=cap, fit=fit)["text"] for a, b in pairs]
-    print("\n".join(table(per)))
-    print(f"\n{status(per)} ({RULE})")
+    clean.say("\n".join(table(per)))
+    clean.say(f"\n{status(per)} ({RULE})")
     if out_dir:
         md, js = write(per, pairs, skip, texts, out_dir)
-        print(f"written: {md}, {js}")
+        clean.say(f"written: {md}, {js}")
     return {"PASS": 0, "FAIL": 1, "NOT COMPARABLE": 3}[status(per)]
 
 
