@@ -66,11 +66,22 @@ DROP = ("PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER", "PULSE_COOKIE
         "I3SOCK", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
         "XDG_CACHE_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "JACK_DEFAULT_SERVER", "ALSA_CONFIG_PATH",
         "GNOME_KEYRING_CONTROL", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DESKTOP_STARTUP_ID")
-# Named like a credential, or a URL with a password in it: held back from a contender (D-164).
-SECRET = re.compile(r"TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|BEARER|COOKIE|AUTH(?!OR)|API_?KEY|_KEY$|_KEY_|_PASS$|_PWD$|_PAT$", re.I)
-SECRET_URL = re.compile(r"://[^/\s@]*:[^/\s@]+@")
+# Held back from a contender (D-164): a variable named like a credential, or like the place of one, and one whose value shows it:
+# a URL with anything before an `@` (a password can hold any character, and a token can stand alone there), the same without its
+# scheme under a name of that kind (`user:pw@proxy:3128`), a private key, or a token of a service that marks its own.
+SECRET = re.compile(r"TOKEN|SECRET|(?<!BY)(?<!COM)PASS(?!TH|IVE|AGE|PORT)|CREDENTIAL|BEARER|COOKIE|AUTH(?!OR)|(?<!MON)(?<!TUR)KEY(S|FILE)?(_|$)|"
+                    r"(?<!OLD)(?<!^)PWD$|PW$|_PAT$|NETRC|DSN|WEBHOOK|JWT|OTP(_|$)", re.I)
+SECRET_VALUE = re.compile(r"://\S*@|^(?:[Bb]earer|[Bb]asic) +\S{8}|-----BEGIN [A-Z ]*PRIVATE KEY|(?<![A-Za-z0-9])(gh[a-z]_|github_pat_|glpat-|xox[a-z]-|sk-[A-Za-z]*-?|npm_|pypi-|hf_|"
+                          r"AKIA|ASIA|AIza|eyJ[A-Za-z0-9_-]*\.eyJ)[A-Za-z0-9_-]{12}")
+SECRET_ADDRESS = re.compile(r"PROXY|URL|URI|CONN|ADDR|HOST|SERVER|DATABASE", re.I), re.compile(r"[^\s:@/]*:[^\s@]+@")
 TOKEN = "BENCH_KIT_RT"
 HOMES = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
+
+
+def secret(name, value):
+    """Is this variable a credential, by its name or by what it holds?"""
+    named, address = SECRET_ADDRESS
+    return bool(SECRET.search(name) or SECRET_VALUE.search(value) or (named.search(name) and address.search(value)))
 
 
 def log(msg):
@@ -149,9 +160,9 @@ def check_pinned(pid, want, wait=0.0):
 def _off_loopback(pid):
     """The devices process `pid` has a route to besides the loopback. Routes, not the device list: a box with the ipip or
     sit module loaded shows `tunl0` / `sit0`, down, in every new namespace."""
-    v4 = procfs.text(f"/proc/{pid}/net/route").splitlines()[1:]
+    v4 = procfs.lines(procfs.text(f"/proc/{pid}/net/route"))[1:]
     v6 = Path(f"/proc/{pid}/net/ipv6_route")
-    v6 = v6.read_text().splitlines() if v6.exists() else []
+    v6 = procfs.lines(procfs.text(v6)) if v6.exists() else []
     return sorted(({r.split()[0] for r in v4} | {r.split()[-1] for r in v6}) - {"lo"})
 
 
@@ -332,6 +343,7 @@ class Rig:
         self.profile = profiles.load(profile) if isinstance(profile, (str, Path)) else profile
         self.home = REAL_HOME  # the root of watched owner paths (a test points it elsewhere)
         self.scratch = Path(scratch).resolve()
+        self._scratch_given = Path(scratch)
         self.rt = Path(f"/tmp/bench-kit-{project}-{os.getuid()}")
         self.state_file = self.scratch / "rig.json"
         self.sway_conf = self.scratch / "sway-bench.conf"
@@ -366,6 +378,12 @@ class Rig:
             return True
         raise SystemExit(f"rig: {self.rt} is not this rig's: it must be a directory of yours that nobody else can open (0700). "
                          "Look who made it; the rig does not touch it")
+
+    def _own_scratch(self):
+        """The scratch, made when it is missing, or the rig stops: HOMEs, logs and the rig's state lie there, and a scratch under
+        /tmp has a name that can be guessed too. A link of this user's own may lead to it."""
+        if why := ownership.made(self._scratch_given):
+            raise SystemExit(f"rig: the scratch {why}")
 
     def scratch_rmtree(self, path):
         path = Path(path).resolve()
@@ -405,6 +423,8 @@ class Rig:
         PipeWire and sway when up, none of the owner's session, the box's implicit Vulkan layers off but Mesa's own
         (`vklayers`, D-139), and the BENCH_KIT_RT token. The caller's variables pass but for `DROP` and those named like a
         credential (`SECRET`, D-164; their names are in `held_back`): a contender that needs one gets it from the caller."""
+        self._own_scratch()
+        runtime = self.rt if self._own_rt() else self.scratch / "no-runtime-dir"  # without a rig up nobody may make it meanwhile
         home = self.scratch / "home" / who
         if fresh:
             if home.exists():
@@ -415,12 +435,12 @@ class Rig:
         for d in (".config", ".local/share", ".local/state", ".cache"):
             (home / d).mkdir(parents=True, exist_ok=True)
         env = {k: v for k, v in os.environ.items() if k not in DROP and not k.startswith(("PULSE_", "UWSM_", "WLR_"))}
-        self.held_back = sorted(k for k, v in env.items() if SECRET.search(k) or SECRET_URL.search(v))
+        self.held_back = sorted(k for k, v in env.items() if secret(k, v))
         for k in self.held_back:
             del env[k]
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
                    XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"),
-                   XDG_RUNTIME_DIR=str(self.rt), **{TOKEN: str(self.rt)})
+                   XDG_RUNTIME_DIR=str(runtime), **{TOKEN: str(self.rt)})
         st = self.state() or {}
         if st.get("dbus"):
             env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={self.rt}/bus"
@@ -437,6 +457,7 @@ class Rig:
     def driver_env(self):
         """The environment for the driver's own sway / grim / vkbd calls into the rig (the driver keeps
         its own HOME)."""
+        self._own_rt()
         env = dict(os.environ)
         for k in ("WAYLAND_DISPLAY", "SWAYSOCK", "DISPLAY", "I3SOCK"):
             env.pop(k, None)
@@ -634,13 +655,13 @@ class Rig:
         if drv:
             os.sched_setaffinity(0, drv)
         paths = sorted(set(pr.watch if pr else []) | set(watch))
-        st = self.state()
-        if st and all(self.alive(e) for e in st["procs"]) and bool(st.get("gui")) == gui and bool(st.get("audio")) == audio:
+        self._own_scratch()
+        st, there = self.state(), self._own_rt()
+        if st and there and all(self.alive(e) for e in st["procs"]) and bool(st.get("gui")) == gui and bool(st.get("audio")) == audio:
             self._mark(st)
             return st
-        if self._own_rt() or st:
+        if there or st:
             self.down(quiet=True, check=False)
-        self.scratch.mkdir(parents=True, exist_ok=True)
         (self.scratch / SENTINEL).touch()
         # D-093: before anything starts; the caller's own tree is ours, everything else is foreign
         before = loadcheck.check(cpus=self.contender_cpus())

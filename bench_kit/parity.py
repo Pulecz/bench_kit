@@ -168,6 +168,7 @@ def write(per, pairs, skip, texts, out_dir):
     return out_dir / "parity.verdict.md", out_dir / "parity.json"
 
 
+@clean.verdict
 def main(argv):
     argv = list(argv)
     skip, out_dir, tol, cap, fit = set(), None, None, None, None

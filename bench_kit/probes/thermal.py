@@ -125,7 +125,7 @@ def jiffies(proc=PROC):
     """/proc/stat's first line -> {jiffies_busy, jiffies_total, cpus}; {} when unreadable. Busy is user, nice, system,
     irq, softirq and steal; the total adds idle and iowait."""
     try:
-        lines = procfs.text(proc / "stat").splitlines()
+        lines = procfs.lines(procfs.text(proc / "stat"))
         v = [int(x) for x in lines[0].split()[1:9]]
     except (OSError, ValueError, IndexError):
         return {}

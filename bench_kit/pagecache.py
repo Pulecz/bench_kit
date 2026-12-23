@@ -75,8 +75,11 @@ def put(root, state):
     """`root` made "cold" or "warm": (the share then, None or why it is not that state)."""
     if state not in ("cold", "warm"):
         raise ValueError(f"pagecache: state {state!r} is not cold or warm")
-    (evict if state == "cold" else warm)(root)
-    pct = cached_pct(root)
+    for _ in range(3):  # a machine short of memory holds some pages for a moment (it moves them), and an eviction passes those by
+        (evict if state == "cold" else warm)(root)
+        pct = cached_pct(root)
+        if pct is None or (pct <= COLD_MAX if state == "cold" else pct >= WARM_MIN):
+            break
     if pct is None:
         return pct, "the corpus holds no byte"
     if state == "cold" and pct > COLD_MAX:

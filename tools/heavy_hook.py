@@ -21,9 +21,10 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
 # Where a command may start: the line's start, after a separator or in $( ), behind assignments and wrappers.
-START = (r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*"
+START = (r"(?:^|[;&|(\n])[ \t]*(?:\w+=\S*\s+)*"
          r"(?:(?:nice|ionice|nohup|command|env|time|timeout|taskset|setsid|stdbuf|exec)\s+(?:-\S+\s+|\d[\d.,:-]*[smh]?\s+|\w+=\S*\s+)*)*"
          r"(?:\S*/)?")
+EDGE = 4000  # characters read from each end: a command can be any length, and the hook has 5 s
 HEAVY = re.compile(START + r"(?:"
                    r"cargo\s+(?:\+\S+\s+)?(?:build|b|test|t|bench|check|c|clippy|run|r|install|nextest|doc)\b"
                    r"|(?:make|gmake|just)\s+(?!(?:help|docs-check|cites|-n|--version|--help)\b)[^\s;&|]"
@@ -38,9 +39,10 @@ HEAVY = re.compile(START + r"(?:"
 
 def heavy(command):
     """The first heavy part of a shell command, as written up to its end or 80 characters, or "". What follows
-    `busy.py --` is an argument there, not the start of a command, so it never matches."""
-    m = HEAVY.search(command)
-    return re.split(r"[;&|)\n]", command[m.start():].lstrip(" ;&|(\n"), maxsplit=1)[0].strip()[:80] if m else ""
+    `busy.py --` is an argument there, not the start of a command, so it never matches. Of a long command only its first and its
+    last `EDGE` characters are looked at."""
+    m = HEAVY.search(command, 0, EDGE) or HEAVY.search(command, max(0, len(command) - EDGE))
+    return re.split(r"[;&|)\n]", command[m.start():m.end() + 80].lstrip(" \t;&|(\n"), maxsplit=1)[0].strip()[:80] if m else ""
 
 
 def project_of(cwd):

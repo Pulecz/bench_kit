@@ -98,7 +98,7 @@ def busy_cores(seconds=2.0):
 def uptime_swap(uptime="/proc/uptime", meminfo="/proc/meminfo"):
     """(hours up, MB of swap in use) for the uptime check (D-032)."""
     mem = {}
-    for line in Path(meminfo).read_text().splitlines():
+    for line in procfs.lines(procfs.text(meminfo)):
         k, _, v = line.partition(":")
         if k in ("SwapTotal", "SwapFree"):
             mem[k] = int(v.split()[0])

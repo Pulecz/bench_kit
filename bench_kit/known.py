@@ -438,7 +438,7 @@ def main(argv):
         return 2
     from . import describe
     from .manifest import kernel
-    cpu = next((l.split(":", 1)[1].strip() for l in procfs.text("/proc/cpuinfo").splitlines() if l.startswith("model name")), "?")
+    cpu = next((l.split(":", 1)[1].strip() for l in procfs.lines(procfs.text("/proc/cpuinfo")) if l.startswith("model name")), "?")
     print(f"# known work, kit {describe()}, {cpu}, kernel {kernel()['running']}, {time.strftime('%Y-%m-%d %H:%M')}, load "
           f"{procfs.text('/proc/loadavg').split()[0]}", flush=True)
     rows = []

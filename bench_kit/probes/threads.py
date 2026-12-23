@@ -81,8 +81,8 @@ def mappings(pids, top=18):
     by, split, anon = defaultdict(int), defaultdict(int), []
     for pid in pids:
         try:
-            lines = procfs.text(f"/proc/{pid}/smaps").splitlines()
-            roll = procfs.text(f"/proc/{pid}/smaps_rollup").splitlines()
+            lines = procfs.lines(procfs.text(f"/proc/{pid}/smaps"))
+            roll = procfs.lines(procfs.text(f"/proc/{pid}/smaps_rollup"))
         except OSError:
             continue
         name, size = None, 0

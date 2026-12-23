@@ -22,12 +22,14 @@ D-105) and its exit is waited on a pidfd (`wait_exit`, `close`; pittacium's hand
 string (kew's sixel cover) is dropped before pyte, never drawn as text; `dcs_strings` counts them (D-107). A check
 reads a per-row cache rebuilt only for the rows pyte changed, so it never holds the GIL long enough to delay the
 reader's stamps (D-108, spike S19). The child's `TERM` is `TERM` whatever the caller's environment holds (D-111).
-The screen scrolls on `CSI Pn S` / `CSI Pn T` inside its margins, and drops the CSI forms pyte cannot parse (a first
-parameter byte `<` or `=`, kitty keyboard's `CSI ? u` and `CSI > ... u`, modifyOtherKeys' `CSI > ... m`, XTerm's
-`CSI > ... T`) before pyte draws their tail as text (bubbletea v2, D-117).
+The screen scrolls on `CSI Pn S` / `CSI Pn T` inside its margins (D-117). Every escape code is brought into the form pyte reads
+before pyte sees it, and one that pyte does not know is dropped whole, as a terminal without it does: pyte would draw its
+tail as text (bubbletea v2's kitty keyboard, D-117; a colour with colons, an image in `ESC _`, journal 0242) or stop on it.
 """
 import ctypes
 import fcntl
+import functools
+import inspect
 import os
 import pty
 import queue
@@ -38,6 +40,7 @@ import struct
 import termios
 import threading
 import time
+import unicodedata
 
 import pyte
 from pyte.screens import wcwidth  # pyte's own cached wcwidth, the one `display` uses
@@ -80,13 +83,12 @@ class RenderError(RuntimeError):
 
 
 class _Screen(pyte.Screen):
-    def set_margins(self, *args, **kwargs):
+    def set_margins(self, top=None, bottom=None, private=False):
         """pyte 0.8.2 hands a private `CSI ? Pm r` (XTerm's restore of DEC private modes, sent by kew's library view
         and ncmpcpp's search screen) to `set_margins(..., private=True)`, which takes no `private` and raised
         `TypeError` (unda's handoff 2026-11-17). A restore of private modes sets no margins, so it is dropped."""
-        if kwargs.pop("private", False):
-            return
-        super().set_margins(*args, **kwargs)
+        if not private:
+            super().set_margins(top, bottom)
 
     def scroll_up(self, count=None, *rest, private=False):
         """`CSI Pn S` (SU, ECMA-48 8.3.147), which pyte 0.8.2 lacks (D-117): the lines
@@ -123,11 +125,28 @@ class _Screen(pyte.Screen):
         self.last_char = ""  # the last graphic character drawn, for REP
 
     def draw(self, data):
-        super().draw(data)
+        start = 0
+        if not data.isascii():
+            for i, char in enumerate(data):
+                if pyte.screens.wcwidth(char) < 1:
+                    super().draw(data[start:i])
+                    self._attach(char)
+                    start = i + 1
+        super().draw(data[start:])
         for char in reversed(data):
             if pyte.screens.wcwidth(char) > 0:
                 self.last_char = char
                 break
+
+    def _attach(self, char):
+        """A character without a width of its own (an accent, an emoji's variation mark, a joiner) goes to the cell before it, so
+        a row reads as it was sent. pyte does that for accents only and leaves out the text after any other."""
+        x, y = (self.cursor.x - 1, self.cursor.y) if self.cursor.x else (self.columns - 1, self.cursor.y - 1)
+        if y >= 0 and x and not self.buffer[y][x].data:  # the second cell of a wide character
+            x -= 1
+        if y >= 0 and len((cell := self.buffer[y][x]).data) < CELL_MAX:
+            self.buffer[y][x] = cell._replace(data=unicodedata.normalize("NFC", cell.data + char))
+            self.dirty.add(y)
 
     def forward_tab(self, count=None, *rest, private=False):
         """`CSI Pn I` (CHT, ECMA-48 8.3.10): Pn tab stops forward, Pn absent or 0 meaning 1; past the last stop the
@@ -166,47 +185,92 @@ class _Screen(pyte.Screen):
             self.tabstops = set(range(8, self.columns, 8))
 
 
-# A DCS string (ECMA-48 Device Control String) starts with ESC P or C1 U+0090. It ends at ST (ESC \ or U+009C), at
-# BEL (unda's handoff), at CAN or SUB (they abort any control string, VT500), or at an ESC that starts something
-# else (that ESC then goes to pyte).
-_DCS_START = re.compile("\x1bP|\x90|\x1b\\]|\x9d")  # and OSC's ESC ] or U+009D, see `_Stream`
-_DCS_END = re.compile("\x1b\\\\|\x1b|[\x9c\x07\x18\x1a]")
-
-
-# A whole CSI (ECMA-48 5.4): parameter bytes 0x30-0x3F, intermediate bytes 0x20-0x2F, a final byte 0x40-0x7E; and a
-# CSI cut off at the end of a chunk (held until the next one shows its final byte).
-_CSI = re.compile("(?:\x1b\\[|\x9b)([\x30-\x3f]*)([\x20-\x2f]*)([\x40-\x7e])")
-_CSI_CUT = re.compile("(?:\x1b\\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*\\Z")
-_CSI_REST = re.compile("[\x20-\x3f]*")  # what may come before the final byte of one that is dropped
+# What a program sends is brought into the few forms pyte 0.8.2 knows before pyte sees it (`_Stream._plain`), by the states of a
+# VT500's own parser. pyte draws the rest of any other form as text (`CSI 4:3 m`, `CSI ! p`, an image in `ESC _`), loses the text
+# after a stray control character, and raises an error at a parameter too many or a private form it does not take.
+_TEXT = re.compile("[^\x00-\x06\x10-\x1f\x7f-\x9f]+")  # drawn, or a control that pyte carries out
+_WHOLE_CSI = re.compile("\x1b\\[([\x20-\x3f]*)([\x40-\x7e])")  # the usual case, in one step
+_IN_CSI = re.compile("[\x00-\x17\x19\x1c-\x3f\x7f]+")  # before a CSI's final byte: parameters, intermediates, and controls
+_IN_ESCAPE = re.compile("[\x00-\x17\x19\x1c-\x2f\x7f]+")  # the same after an ESC
+_NO_CONTROL = re.compile("[^\x07-\x0d]+")  # controls inside a sequence are carried out at once, before it
+_NO_PARAMETER = re.compile("[^\x20-\x3f]+")
+_BODY = re.compile("([<=>?]?)([0-9:;]*)")  # a CSI pyte can read: no intermediate, a private mark in front only
+# A string (DCS `ESC P`, OSC `ESC ]`, SOS, PM, APC, and their C1 forms) ends at ST (`ESC \\` or U+009C), at BEL (unda's handoff),
+# at CAN or SUB, or at an ESC that starts something else.
+_STRING_END = re.compile("[\x1b\x9c\x07\x18\x1a]")
 
 # Limits against a program that floods the terminal (T-185); no program measured so far came near one.
 SEQUENCE_MAX = 4096  # characters of one CSI or OSC: a longer CSI is dropped, of a longer OSC (a title) the start is kept
 CHUNK_CPU_S = 1.0  # processor time one chunk may take to draw, its lock held: 64 KiB of text or colours take 0.02 to 0.07 s,
 #                    of full-screen repeats 41 s, and of alignment patterns 82 s
+CELL_MAX = 32  # characters of one cell: a letter with its accents, no more of them
 PIECE = 256  # characters drawn between two looks at that clock
 QUEUE_MAX = 16 << 20  # bytes read and not drawn yet: then the reader waits, and the program with it, as at a slow terminal
 
 
-def _unparsed(params, final):
-    """A CSI that pyte 0.8.2 would misdraw (D-117): its CSI loop knows `?`, skips `>` and ends the sequence at any
-    other parameter byte, drawing the rest as text. So: a first parameter byte `<` or `=` (kitty keyboard's
-    `CSI = flags ; mode u` and `CSI < n u`: pyte drew `0;1u` and `u`); kitty's `CSI ? u` (the flags query) and
-    `CSI > flags u`; modifyOtherKeys' `CSI > Pp ; Pv m` (pyte read it as SGR, underline and faint); XTerm's
-    `CSI > Ps T` (pyte would read it as a scroll down). A terminal that does not know a sequence ignores it."""
-    if params[:1] in ("<", "=") or len(params) > SEQUENCE_MAX:
-        return True
-    return (params[:1] == ">" and final in "umT") or (params[:1] == "?" and final == "u")
+def _number(text):
+    """A parameter as pyte takes it, at most 9999; "" stays, the default."""
+    digits = text.lstrip("0")
+    return str(min(int(digits[:5]), 9999)) if digits else text[:1]
+
+
+def _sgr(text):
+    """The attributes of `CSI ... m` without the forms pyte would read as several others: `38:2::r:g:b` with colons, a curly
+    underline `4:3`, an underline's colour (58), which it has not."""
+    out, items = [], text.split(";")
+    while items:
+        first, *parts = items.pop(0).split(":")
+        code = _number(first)
+        if code == "58" and not parts:
+            del items[:{"5": 2, "2": 4}.get(items[0] if items else "", 0)]
+        elif code == "4" and parts:
+            out.append("24" if _number(parts[0]) == "0" else "4")
+        elif code in ("38", "48") and parts:
+            rgb = parts[2:5] if len(parts) > 4 else parts[1:4]  # with the colour space's place, or without
+            if parts[0] == "5" and len(parts) > 1:
+                out += [code, "5", _number(parts[1])]
+            elif parts[0] == "2" and len(rgb) == 3:
+                out += [code, "2", *map(_number, rgb)]
+        elif not parts:
+            out.append(code)
+    return out
+
+
+@functools.lru_cache(1024)
+def _csi(body, final):
+    """A CSI as pyte takes it, or "" for one that a terminal without that extension ignores: any with an intermediate byte, a
+    mark `<`, `=` or `>` (kitty's keyboard, modifyOtherKeys, XTerm's own), a private form of a command that has none."""
+    known = _BODY.fullmatch(body)
+    if not known or len(body) > SEQUENCE_MAX or known[1] not in ("", "?") or final not in _Stream.csi:
+        return ""
+    takes, private = _takes(final)
+    if known[1] and not private or final != "m" and ":" in known[2]:
+        return ""
+    params = _sgr(known[2]) if final == "m" else [_number(x) for x in known[2].split(";")][:takes]
+    if final in "JK" and params[0] not in ("", "0", "1", "2", *("3" if final == "J" else "")):
+        return ""
+    if final in "hl" and known[1]:  # 132 columns: the window has the size it has, as XTerm without `allowColumns`
+        params = [x for x in params if x != "3"]
+    return f"\x1b[{known[1]}{';'.join(params)}{final}" if params else ""
+
+
+@functools.lru_cache(None)
+def _takes(final):
+    """(how many parameters the screen's method for this final byte takes, None for any; whether it takes a private form)"""
+    params = list(inspect.signature(getattr(_Screen, _Stream.csi[final])).parameters.values())[1:]
+    many = any(x.kind is x.VAR_POSITIONAL for x in params)
+    return (None if many else sum(x.kind is x.POSITIONAL_OR_KEYWORD and x.name != "private" for x in params),
+            any(x.kind is x.VAR_KEYWORD or x.name == "private" for x in params))
 
 
 class _Stream(pyte.ByteStream):
-    """pyte 0.8.2's stream has no DCS state: `ESC P` goes to `escape_dispatch` and the payload is drawn as text (kew's
-    sixel cover: about 40 rows of `?`..`~` that `wait_text` could match; unda's handoff 2026-11-19). Each DCS string
-    is dropped here before pyte sees it, the way a text-only terminal leaves those cells; `dcs_strings` counts them
-    (D-107). Done on the decoded text: a raw byte 0x90 is a UTF-8 continuation byte, U+0090 is the C1 control.
-    Then the CSI forms pyte cannot parse are dropped (`_unparsed`, D-117), `S` / `T` reach the screen's scroll, and
-    the tab moves, REP, HPA and DECST8C reach the screen's own handlers (D-118).
-    An OSC string (a title, a link) goes to pyte whole once it ended, cut at SEQUENCE_MAX: pyte would keep one that never ends, and
-    would take the text after an empty one for its own."""
+    """pyte's stream behind a parser of its own that knows every kind of sequence (`_plain`). So a string's payload is never drawn
+    (kew's sixel cover: about 40 rows of `?`..`~` that `wait_text` could match; unda's handoff 2026-11-19; `dcs_strings` counts the
+    DCS ones, D-107), nor the end of a CSI that pyte does not know (D-117). `S` / `T` reach the screen's scroll, and the tab
+    moves, REP, HPA and DECST8C the screen's own handlers (D-118). Done on the decoded text: a raw byte 0x90 is a UTF-8
+    continuation byte, U+0090 is the C1 control. Its whole state between two chunks is `mode`, `held` and `osc`, so where a chunk
+    is cut changes nothing. An OSC string (a title, a link) goes to pyte whole once it ended, cut at SEQUENCE_MAX: pyte would
+    keep one that never ends, and would take the text after an empty one for its own."""
 
     csi = {**pyte.ByteStream.csi, "S": "scroll_up", "T": "scroll_down", "I": "forward_tab", "Z": "backward_tab",
            "b": "repeat_char", "`": "column_absolute", "W": "set_tab_every_8_columns"}
@@ -215,75 +279,75 @@ class _Stream(pyte.ByteStream):
 
     def __init__(self, screen):
         super().__init__(screen)
-        self.in_dcs = False
+        self.mode = "text"  # or "escape", "csi", "string": what the next character belongs to
+        self.held = ""  # the parameters and intermediates of an open escape or CSI so far, one over the limit at most
         self.osc = None  # the text of an open OSC string so far
-        self.in_csi = False  # inside a CSI over the limit: dropped up to its final byte
-        self.held = ""  # a trailing ESC, held until the next chunk shows what it starts
         self.dcs_strings = 0
 
     def feed(self, data):
-        text = self.utf8_decoder.decode(data) if self.use_utf8 else "".join(map(chr, data))
-        text = self._skip_csi(self._skip_dcs(self.held + text))
+        text = self._plain(self.utf8_decoder.decode(data) if self.use_utf8 else "".join(map(chr, data)))
         start = time.thread_time()
         for i in range(0, len(text), PIECE):  # pyte keeps its place between two feeds
             pyte.Stream.feed(self, text[i:i + PIECE])
             if time.thread_time() - start > CHUNK_CPU_S:
                 raise RuntimeError(f"the program floods the terminal: a chunk of {len(data)} bytes took over {CHUNK_CPU_S:g} s to draw")
 
-    def _skip_csi(self, text):
-        """Drop each CSI pyte would misdraw (D-117); hold a CSI cut off at the chunk's end, ahead of any ESC that
-        `_skip_dcs` holds, so the next chunk completes it before it is judged."""
-        if self.in_csi and text:
-            at = _CSI_REST.match(text).end()
-            if at == len(text):
-                return ""
-            text, self.in_csi = text[at + ("\x40" <= text[at] <= "\x7e"):], False
-        cut = _CSI_CUT.search(text)
-        if cut and len(cut.group()) > SEQUENCE_MAX:
-            text, self.in_csi = text[:cut.start()], True
-        elif cut:
-            text, self.held = text[:cut.start()], cut.group() + self.held
-        if "\x1b[" not in text and "\x9b" not in text:
-            return text
-        return _CSI.sub(lambda m: "" if _unparsed(m.group(1), m.group(3)) else m.group(), text)
-
-    def _skip_dcs(self, text):
-        self.held = ""
+    def _plain(self, text):
         out, i, n = [], 0, len(text)
         while i < n:
-            if self.in_dcs:
-                m = _DCS_END.search(text, i)
+            if self.mode == "text":
+                if found := _TEXT.match(text, i):
+                    out.append(found[0])
+                    i = found.end()
+                    continue
+                if found := _WHOLE_CSI.match(text, i):
+                    out.append(_csi(found[1], found[2]))
+                    i = found.end()
+                    continue
+                if text[i] == "\x1b":
+                    self.mode = "escape"
+                elif text[i] > "\x7f":  # a C1 control is an ESC and a letter in one
+                    self._escape("", chr(ord(text[i]) - 0x40), out)
+                i += 1
+            elif self.mode == "string":
+                found = _STRING_END.search(text, i)
+                end = found.start() if found else n
                 if self.osc is not None:
-                    self.osc += text[i:m.start() if m else n][:SEQUENCE_MAX - len(self.osc)]
-                if m is None:
+                    self.osc += text[i:min(end, i + SEQUENCE_MAX - len(self.osc))]
+                if not found:
                     break
-                if m.group() == "\x1b":
-                    if m.end() == n:
-                        self.held = "\x1b"
-                        break
-                    i = m.start()  # an ESC that is not ST ends the string and starts its own sequence
-                else:
-                    i = m.end()
-                self.in_dcs = False
                 if self.osc and self.osc[0] not in "RP":  # those two are the Linux console's palette: pyte draws their digits
                     out.append(f"\x1b]{self.osc}\x07")
-                self.osc = None
-                continue
-            m = _DCS_START.search(text, i)
-            if m is None:
-                rest = text[i:]
-                if rest.endswith("\x1b"):
-                    rest, self.held = rest[:-1], "\x1b"
-                out.append(rest)
-                break
-            out.append(text[i:m.start()])
-            if m.group() in ("\x1b]", "\x9d"):
-                self.osc = ""
+                self.osc, self.mode, i = None, "escape" if found[0] == "\x1b" else "text", end + 1
             else:
-                self.dcs_strings += 1
-            self.in_dcs = True
-            i = m.end()
+                if found := (_IN_CSI if self.mode == "csi" else _IN_ESCAPE).match(text, i):
+                    out.append(_NO_CONTROL.sub("", found[0]))
+                    self.held = (self.held + _NO_PARAMETER.sub("", found[0]))[:SEQUENCE_MAX + 1]
+                    i = found.end()
+                    continue
+                mode, held, final = self.mode, self.held, text[i]
+                self.mode, self.held = "text", ""
+                if final == "\x1b" or final > "\x7f":  # it ends here, unfinished, and this character is its own
+                    continue
+                i += 1
+                if final not in "\x18\x1a":  # those two cancel it
+                    if mode == "csi":
+                        out.append(_csi(held, final))
+                    else:
+                        self._escape(held, final, out)
         return "".join(out)
+
+    def _escape(self, between, final, out):
+        """An ESC with its final byte: a sequence or a string begins, or pyte knows it, or nothing is shown of it."""
+        if not between and final == "E":  # NEL: the next line's first column; pyte stays in the column
+            out.append("\r\x1bD")
+        elif between in ("#", "(", ")") or not between and final in self.escape:
+            out.append(f"\x1b{between}{final}")
+        elif not between and final == "[":
+            self.mode = "csi"
+        elif not between and final in "]PX^_":
+            self.mode, self.osc = "string", "" if final == "]" else None
+            self.dcs_strings += final == "P"
 
 
 def _row_text(screen, y):

@@ -143,7 +143,7 @@ def load(path):
                       "always": always, "requires": requires, "minutes": minutes})
     if not steps:
         raise ValueError("queue: no [[step]]")
-    return {"name": _name(q["name"], "queue name"), "log": Path(os.path.expanduser(q["log"])).resolve(), "file": str(path),
+    return {"name": _name(q["name"], "queue name"), "log": Path(os.path.abspath(os.path.expanduser(q["log"]))), "file": str(path),
             "alongside": q.get("alongside", []), "serves": serves, "redact": redact, "steps": steps,
             "soft_at": q.get("soft_at"), "stop_at": q.get("stop_at")}
 
@@ -248,7 +248,8 @@ def warnings(q):
             if any(c in str(parent) for c in "*?[") or str(parent) == ".":
                 continue
             full = (s["dir"] / parent).resolve()
-            if full in (q["log"], *q["log"].parents):  # the queue makes its log dir, parents too, before any step
+            log = q["log"].resolve()
+            if full in (log, *log.parents):  # the queue makes its log dir, parents too, before any step
                 continue
             if not full.is_dir() and not any(str(parent) in m for m in made):
                 out.append(f"{s['name']}: its outputs dir {parent} does not exist under {s['dir']}, and no earlier "
@@ -281,7 +282,7 @@ def _alongside(q, s, logd):
     with open(logd / f"{s['name']}.alongside", "ab", opener=ownership.closed) as out, \
             open(logd / f"{s['name']}.alongside.err", "ab", opener=ownership.closed) as err:
         a = subprocess.Popen(q["alongside"], stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
-    with open(logd / "pids", "a") as fh:
+    with open(logd / "pids", "a", opener=ownership.closed) as fh:
         fh.write(f"{stamp()} {s['name']}:alongside {a.pid}\n")
     return a
 
@@ -304,9 +305,11 @@ def _stop(p):
 
 
 def run(q):
-    """Run the steps in series; returns the exit code. Writes series.log, <step>.log, pids and summary.json."""
+    """Run the steps in series; returns the exit code. Writes series.log, <step>.log, pids and summary.json, for this user's eyes
+    only: a step's log is cleaned when it ends and not before. They name a step's program, never its arguments."""
     logd = q["log"]
-    logd.mkdir(mode=0o700, parents=True, exist_ok=True)  # a step's log is cleaned when it ends, and read by its owner only till then
+    if why := ownership.made(logd, 0o700):
+        raise SystemExit(f"queue: the log directory {why}")
 
     pp = clean.pairs(q["redact"])
 
@@ -322,7 +325,7 @@ def run(q):
     line(f"governor {_read('/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor')}, kernel {os.uname().release}, "
          f"loadavg {_read('/proc/loadavg')}")
     if q["alongside"]:
-        line(f"alongside every step: {' '.join(q['alongside'])}")
+        line(f"alongside every step: {marker.program(q['alongside'])}")
     try:
         gdev = gpuload.display_device()
     except RuntimeError as e:
@@ -346,7 +349,7 @@ def run(q):
     try:
         with marker.hold("timed", f"queue-{q['name']}", f"queue {q['name']} ({len(q['steps'])} steps)"):
             for s in q["steps"]:
-                rec = {"name": s["name"], "dir": str(s["dir"]), "argv": s["argv"], "start": None, "end": None, "rc": None,
+                rec = {"name": s["name"], "dir": str(s["dir"]), "program": marker.program(s["argv"], s["dir"]), "start": None, "end": None, "rc": None,
                        "waited_s": 0, "note": "", "outputs": [], "foreign": {}, "gpu": {}, "thermal": {}, "mem": {},
                        "always": s["always"], "minutes": s["minutes"]}
                 summary["steps"].append(rec)
@@ -389,7 +392,7 @@ def run(q):
                         p = subprocess.Popen(s["argv"], cwd=s["dir"], stdin=subprocess.DEVNULL, stdout=out,
                                              stderr=subprocess.STDOUT, start_new_session=True)
                     state["p"] = p
-                    with open(logd / "pids", "a") as fh:
+                    with open(logd / "pids", "a", opener=ownership.closed) as fh:
                         fh.write(f"{stamp()} {s['name']} {p.pid}\n")
                     cut = not _ends_by(p, None if s["always"] else stop)
                     if cut:
@@ -430,7 +433,7 @@ def run(q):
         for sig, h in old.items():
             signal.signal(sig, h)
         summary["ended"] = stamp()
-        (logd / "summary.json").write_text(json.dumps(clean.doc(summary, pp), indent=1) + "\n")
+        ownership.write_new(logd / "summary.json", json.dumps(clean.doc(summary, pp), indent=1) + "\n", opener=ownership.closed)
         line("series end")
     rcs = [r["rc"] for r in summary["steps"]]
     return 0 if all(rc == 0 for rc in rcs) else 1

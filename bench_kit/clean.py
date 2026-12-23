@@ -9,9 +9,15 @@
 `text` cleans a string, `doc` a whole record, `file` a finished log in place, `Escapes` a stream in chunks. `say` is the kit's
 print: names of processes and windows, notes and labels from a file come from anywhere, and a terminal obeys what it is sent.
 """
+import bisect
+import functools
+import html
 import os
 import re
+import sys
 import tempfile
+import traceback
+import unicodedata
 from pathlib import Path
 
 # A string sequence (OSC ], DCS P, SOS X, PM ^, APC _) runs to ST (ESC \) or BEL; CAN and SUB cancel it, and another ESC
@@ -23,6 +29,8 @@ ODD = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # a string with none of these
 C1 = re.compile(rb"\xc2([\x80-\x9f])")   # a C1 control in UTF-8: the same as ESC and the byte 0x40 lower
 JOINED = re.compile(rb"\xc2+([\x80-\x9f]*)")  # after the removals: a C1 control that they pushed together
 UPPER = bytes(range(0x80, 0xA0))
+BREAK = re.compile("[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")  # what some program takes for the end of a line
+TURN = re.compile("[\u202a-\u202e\u2066-\u2069]")  # turns the direction of the text around it
 CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # the other C0 controls; tab, newline and return stay
 
 
@@ -99,6 +107,36 @@ def say(text="", file=None, end="\n", flush=False):
     print(escapes(text).replace("\r", "") if ODD.search(text) else text, file=file, end=end, flush=flush)
 
 
+def line(text):
+    """Somebody else's words as a part of one line: a file's name for a program must not print a line of its own under a table,
+    "0 flagged -> PASS" say."""
+    text = str(text)
+    if not text.isprintable():
+        text = TURN.sub("", escapes(text) if ODD.search(text) else text)
+    return " ".join(text.splitlines()) if BREAK.search(text) else text
+
+
+def lined(obj):
+    """A record read from a file, every string in it through `line`, keys too."""
+    if isinstance(obj, dict):
+        return {line(k): lined(v) for k, v in obj.items()}
+    return [lined(v) for v in obj] if isinstance(obj, list) else line(obj) if isinstance(obj, str) else obj
+
+
+def verdict(main):
+    """For a program whose exit code is its verdict: an error is none. Python's own code for an error is 1, which reads FAIL; it is
+    2 here, as for a wrong command."""
+    @functools.wraps(main)
+    def run(*args):
+        try:
+            return main(*args)
+        except Exception:  # noqa: BLE001 - whatever it was, it judged nothing
+            say(traceback.format_exc(), file=sys.stderr, end="")
+            say("no verdict: it stopped on the error above", file=sys.stderr)
+            return 2
+    return run
+
+
 def cell(text):
     """A value as one cell of a Markdown table: a `|` or a newline in it opens no new cell or row."""
     text = str(text)
@@ -120,9 +158,95 @@ def pairs(mapping=None):
     return out
 
 
+class Spelled:
+    """Words to find in a text however they are written there: as they are, in capitals, as percent codes (once or twice), HTML's
+    `&eacute;` and `&#233;`, JSON's `\\u00e9`, a shell's or a program's `\\ `, `\\xc3\\xa9`, `\\303\\251`, with a separate accent, or as UTF-8
+    read as Latin-1. Words and text are brought into one plain form, and what is found there is replaced in the text itself."""
+
+    _WIN = bytes(b for b in range(0x80, 0xA0) if b not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)).decode("cp1252")
+    _HEX = "[0-9a-fA-F]"  # and never `re.I`: under it the capital I with a dot counts as an ASCII letter
+    _BYTE = rf"%(?:25){{0,4}}{_HEX}{{2}}|\\{{1,8}}x{_HEX}{{2}}|\\{{1,8}}[0-3][0-7]{{2}}|[\x80-\xff{_WIN}]"
+    _UNIT = rf"\\{{1,8}}(?:u{_HEX}{{4}}|U{_HEX}{{8}})"
+    _CODE = re.compile(rf"(?:{_BYTE})+|&#?\w{{1,32}};|(?:{_UNIT})+|\\[^\w]|[^\x00-\x7f]")
+    _BYTE, _UNIT = re.compile(_BYTE), re.compile(_UNIT)
+
+    def __init__(self, words):
+        self.words = sorted({self._plain(w)[0] for w in words} - {""})
+
+    @classmethod
+    def _decoded(cls, code):
+        """[(the characters meant, how much of the text says so)] for one match of `_CODE`."""
+        if code[0] == "&":
+            return [(html.unescape(code), len(code))]
+        if units := cls._UNIT.findall(code):
+            chars = "".join(chr(min(int(re.split("[uU]", u)[1], 16), 0x10FFFF)) for u in units)
+            return [(chars.encode("utf-16", "surrogatepass").decode("utf-16", "replace"), len(code))]
+        parts = cls._BYTE.findall(code)
+        if not parts:  # a character of its own, or one behind a backslash
+            return [(code[-1], len(code))]
+        raw, out, i = bytes(map(cls._value, parts)), [], 0
+        while i < len(raw):
+            n = 1 if raw[i] < 0xC2 else 2 if raw[i] < 0xE0 else 3 if raw[i] < 0xF0 else 4
+            try:
+                char = raw[i:i + n].decode()
+            except UnicodeDecodeError:
+                n, char = 1, parts[i] if len(parts[i]) == 1 else chr(raw[i])
+            out.append((char, sum(map(len, parts[i:i + n]))))
+            i += n
+        return out
+
+    @staticmethod
+    def _value(part):
+        """The byte that a `%c3`, `\\xc3` or `\\303` means, or that this character is in Latin-1 or Windows' form of it."""
+        if len(part) == 1:
+            return part.encode("latin-1" if part <= "\xff" else "cp1252")[0]
+        return int(part[-2:], 16) if part[0] == "%" or part[-3] == "x" else int(part[-3:], 8)
+
+    @classmethod
+    def _plain(cls, text):
+        """(the plain form, [(where a code's characters begin there, where they end, where it ends in `text`)])"""
+        out, at, done, size = [], [], 0, 0
+        for m in cls._CODE.finditer(text):
+            out.append(text[done:m.start()].lower())
+            size, done = size + m.start() - done, m.start()
+            for chars, length in cls._decoded(m[0]):
+                out.append(unicodedata.normalize("NFD", unicodedata.normalize("NFD", chars).casefold()))
+                size, done = size + len(out[-1]), done + length
+                at.append((size - len(out[-1]), size, done, length))
+        out.append(text[done:].lower())
+        return "".join(out).replace("+", " "), at
+
+    def sub(self, label, text):
+        plain, at = self._plain(text)
+        found = []
+        for word in self.words:
+            i = plain.find(word)
+            while i >= 0:
+                found.append((i, i + len(word)))
+                i = plain.find(word, i + 1)
+        starts, out, done = [a[0] for a in at], [], 0
+
+        def place(i, end):  # of a place in the plain form, in the text; inside a code it is that code's edge
+            k = bisect.bisect_right(starts, i - end) - 1
+            if k < 0:
+                return i
+            a, b, stop, length = at[k]
+            return (stop if end else stop - length) if i - end < b else stop + i - b
+
+        for i, j in sorted(found):
+            a, b = place(i, 0), place(j, 1)
+            if a >= done:
+                out += [text[done:a], label]
+            done = max(done, b)
+        return "".join(out) + text[done:]
+
+
 def paths(s, pp):
-    """`s` (str or bytes) with every form of `pp`, from `pairs`, replaced."""
+    """`s` (str or bytes) with every form of `pp`, from `pairs`, replaced. A form can be a `Spelled` too."""
     for form, label in pp:
+        if isinstance(form, Spelled):
+            s = form.sub(label, s) if isinstance(s, str) else os.fsencode(form.sub(label, os.fsdecode(s)))
+            continue
         s = s.replace(form, label) if isinstance(s, str) else s.replace(os.fsencode(form), label.encode())
     return s
 

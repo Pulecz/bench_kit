@@ -63,6 +63,7 @@ The rules in full are in DESIGN 10, "The judge in words"; tests/second_judge.py 
 the same verdicts (C-2).
 """
 
+import functools
 import json
 import math
 import re
@@ -80,6 +81,8 @@ MS = 3.0
 MIN_N = 5
 CPU_PTS = 0.5  # idle CPU sits near 0 %: 5 % of it would flag any wobble
 P_MIN_N = 9    # the p column's n on both sides (Google Benchmark: 9+ repetitions)
+EXACT_N = 100   # the p column is exact up to this many runs a side; the work grows with their cube
+FRAME_MIN = 0.01  # ms; no display is near it, and a value divided by far less is no number any more
 SHARE_P = 0.05  # a frame metric's shares flag under this Fisher p (D-110)
 Z90 = 1.2816     # the normal quantile of 90 % power (D-053)
 
@@ -114,7 +117,7 @@ def parse_tolerance(spec):
             kind, value = "rel", float(v.strip()[:-1]) / 100
         else:
             kind, value = "abs", float(v)
-        if kind not in ("abs", "rel") or value < 0:
+        if kind not in ("abs", "rel") or not 0 <= value < math.inf:  # nan too: every comparison with it is false, so all passed
             raise ValueError(f"tolerance for {metric!r}: want a number or a percentage, got {v!r}")
         out[metric] = (kind, value)
     return out
@@ -236,10 +239,12 @@ def fit_text(r):
 
 def parse_frame(spec):
     """{metric: frame period in ms} from `17.33: m1, m2; 5.71: m3` (CLI, CSV header) or a dict {period: [metrics]}
-    (a TOML table) (D-110). Strict: a period that is not a positive number, or no metric, raises ValueError."""
+    (a TOML table) (D-110). Strict: a period that is not a number of at least `FRAME_MIN`, or no metric, raises ValueError."""
     if not spec:
         return {}
     if isinstance(spec, dict) and all(isinstance(v, (int, float)) for v in spec.values()):
+        if not all(FRAME_MIN <= v < math.inf for v in spec.values()):
+            raise ValueError(f"frame {spec!r}: want a period in ms")
         return {str(m): float(v) for m, v in spec.items()}  # already {metric: period}
     items = spec.items() if isinstance(spec, dict) else (part.split(":", 1) for part in spec.split(";") if part.strip())
     out = {}
@@ -250,7 +255,7 @@ def parse_frame(spec):
             ms = float(str(period).strip())
         except ValueError:
             ms = 0.0
-        if not (ms > 0 and math.isfinite(ms)) or not names:
+        if not FRAME_MIN <= ms < math.inf or not names:
             raise ValueError(f"frame {spec!r}: want `period_ms: metric, metric`")
         out.update({m: ms for m in names})
     return out
@@ -268,11 +273,15 @@ def frame_groups(values, period):
 
 def fisher_p(a1, a2, b1, b2):
     """Fisher's exact test of a 2x2 table [[a1, a2], [b1, b2]], two-sided: the probability of every table with the
-    same margins no likelier than this one (D-110)."""
+    same margins no likelier than this one (D-110). In whole numbers: each table's count is the one before times two
+    factors, so thousands of runs take milliseconds."""
     n1, c1, n = a1 + a2, a1 + b1, a1 + a2 + b1 + b2
-    prob = lambda k: math.comb(c1, k) * math.comb(n - c1, n1 - k) / math.comb(n, n1)  # noqa: E731
-    seen = prob(a1)
-    return min(1.0, sum(p for k in range(max(0, n1 + c1 - n), min(n1, c1) + 1) if (p := prob(k)) <= seen * (1 + 1e-9)))
+    lo, hi = max(0, n1 + c1 - n), min(n1, c1)
+    ways = [math.comb(c1, lo) * math.comb(n - c1, n1 - lo)]
+    for k in range(lo, hi):
+        ways.append(ways[-1] * (c1 - k) * (n1 - k) // ((k + 1) * (n - c1 - n1 + k + 1)))
+    seen = ways[a1 - lo]
+    return sum(w for w in ways if w <= seen) / sum(ways)
 
 
 def header_frame(paths):
@@ -304,9 +313,13 @@ def u_counts(n1, n2):
     return c[:n1 * n2 + 1]
 
 
+_u_counts = functools.lru_cache(16)(u_counts)  # one table for all rows of these numbers of runs
+
+
 def mwu_p(va, vb):
-    """(p, exact): the two-sided Mann-Whitney U test of two samples (T-013, D-027). Exact from `u_counts` when no
-    value repeats; otherwise the normal approximation with the tie and continuity corrections (exact False)."""
+    """(p, exact): the two-sided Mann-Whitney U test of two samples (T-013, D-027). Exact from `u_counts` when no value
+    repeats and no side has more than `EXACT_N`; otherwise the normal approximation with the tie and continuity corrections
+    (exact False)."""
     n1, n2 = len(va), len(vb)
     both = sorted(list(va) + list(vb))
     first, rank = {}, {}
@@ -315,8 +328,8 @@ def mwu_p(va, vb):
         rank[v] = (first[v] + i) / 2 + 1   # the mean rank of a tied group
     u1 = sum(rank[v] for v in va) - n1 * (n1 + 1) / 2
     ties = Counter(both)
-    if len(ties) == len(both):
-        c = u_counts(n1, n2)
+    if len(ties) == len(both) and max(n1, n2) <= EXACT_N:
+        c = _u_counts(min(n1, n2), max(n1, n2))
         return min(1.0, 2 * sum(c[:int(min(u1, n1 * n2 - u1)) + 1]) / sum(c)), True
     n = n1 + n2
     var = n1 * n2 / 12 * ((n + 1) - sum(t ** 3 - t for t in ties.values()) / (n * (n - 1)))
@@ -327,7 +340,7 @@ def mwu_p(va, vb):
 
 
 def p_text(va, vb):
-    """`  p 0.0041` (`p~` when values tie) where both sides have n >= P_MIN_N, else ""."""
+    """`  p 0.0041` (`p~` when values tie or a side has over `EXACT_N`) where both sides have n >= P_MIN_N, else ""."""
     if len(va) < P_MIN_N or len(vb) < P_MIN_N:
         return ""
     p, exact = mwu_p(va, vb)
@@ -576,7 +589,7 @@ def manifest_of(csv_path):
     for p in [Path(stem + ".manifest.json")] + ([Path(stem[:-5] + ".manifest.json")] if stem.endswith(".long") else []):
         if p.exists():
             doc = json.loads(p.read_text())
-            return doc if isinstance(doc, dict) else None
+            return clean.lined(doc) if isinstance(doc, dict) else None
     return None
 
 
@@ -606,7 +619,8 @@ def box_json_of(csv_path, levels=6):
     results under `<dest>/<consumer>/...`."""
     for d in list(Path(csv_path).resolve().parents)[:levels]:
         if (d / "out" / "box.json").is_file():
-            return json.loads((d / "out" / "box.json").read_text())
+            doc = json.loads((d / "out" / "box.json").read_text())
+            return clean.lined(doc) if isinstance(doc, dict) else None
     return None
 
 
@@ -714,7 +728,7 @@ def report(a_paths, b_paths, controls=(), skip=(), deterministic=(), informal=Fa
     a, b = load_side(a_paths), load_side(b_paths)
     lines, inv, ctl, flagged, comparable = compare(a, b, controls, skip, deterministic, informal, tolerance, cap, frm, fits)
     status = "INFORMAL" if informal else ("FAIL" if flagged else ("PASS" if comparable else "NOT COMPARABLE"))
-    out = [f"A: {', '.join(Path(p).name for p in a_paths)}", f"B: {', '.join(Path(p).name for p in b_paths)}",
+    out = [f"A: {clean.line(', '.join(Path(p).name for p in a_paths))}", f"B: {clean.line(', '.join(Path(p).name for p in b_paths))}",
            ("informal: medians with each side's min-max, nothing flagged (D-013)" if informal else
             f"threshold: over max({PCT:.0f} %, {MS:.0f} ms) for ms metrics, {PCT:.0f} % otherwise, AND over the larger IQR "
             f"(else `iqr`); flagged only with n >= {MIN_N} both sides; deterministic metrics: any difference; "
@@ -749,6 +763,7 @@ def report(a_paths, b_paths, controls=(), skip=(), deterministic=(), informal=Fa
             "text": "\n".join(out) + "\n"}
 
 
+@clean.verdict
 def main(argv):
     if argv == ["--selftest"]:
         return selftest()

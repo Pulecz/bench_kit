@@ -26,8 +26,8 @@ Each browser runs in its own process group and is stopped by it, never by name (
 import argparse
 import asyncio
 import json
-import math
 import os
+import posixpath
 import re
 import shutil
 import signal
@@ -37,7 +37,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from . import clean, manifest, marker, ownership, results
 from .probes import disturb
@@ -48,6 +48,8 @@ ENGINES = ("chromium", "firefox")
 HOOK_S = 300  # the longest a --before-run command may take
 SPARE_S = 10  # beyond --timeout, for an answer to arrive; and all that opening or closing a page may take
 START_S = 60  # the longest a browser may take to start
+ANSWER_MAX = 1 << 16  # characters of a page's answer; its clocks take a few hundred
+MESSAGE_MAX = 4 << 20  # bytes of one message from a browser
 # A clock an engine gives and gets wrong: an invalid row with the reason, never the number (T-128, D-149)
 WRONG = {("firefox", "response_end"): "not available: firefox's responseEnd is the end of a streamed page's first part, not its last byte"}
 FRAME_NOTE = "a frame time: when a frame carrying the content was produced (headless; DESIGN 16)"
@@ -70,8 +72,9 @@ EARLY_JS = """() => {
 
 def collect_js(marks, timeout_ms):
     """The function the driver calls after the load event: waits for each asked mark (up to `timeout_ms` in all),
-    lets a late LCP entry land, and returns the page's own timings in ms from its time origin (null when absent)."""
-    return """async () => {
+    lets a late LCP entry land, and returns the page's own timings in ms from its time origin (null when absent), as JSON text.
+    The page can have changed every function in it, so what leaves the page is one text of a bounded length, or null."""
+    inner = """async () => {
   const marks = %s, deadline = performance.now() + %d;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const mark = (n) => performance.getEntriesByName(n, "mark")[0] || null;
@@ -95,25 +98,44 @@ def collect_js(marks, timeout_ms):
   for (const n of marks) { const m = mark(n); out.marks[n] = m ? m.startTime : null; }
   return JSON.stringify(out);
 }""" % (json.dumps(list(marks)), int(timeout_ms))
+    return """async () => {
+  let s = null;
+  try { s = await (%s)(); } catch (e) { return null; }
+  return typeof s === "string" && s.length <= %d ? s : null;
+}""" % (inner, ANSWER_MAX)
 
 
-class Hung(RuntimeError):
-    """The page or its browser gave no answer in time. The run is invalid, and the browser is replaced: a page in an endless
-    loop would run on beside every later run."""
+class Told(RuntimeError):
+    """An error in this module's own words: nothing in it comes from the page or its address."""
+
+
+class Hung(Told):
+    """The page or its browser gave no answer in time, or the browser is gone. The run is invalid, and the browser is replaced: a
+    page in an endless loop would run on beside every later run."""
+
+
+def parsed(text):
+    """The object in the text a page's collector returned."""
+    if not isinstance(text, str):
+        raise Told("the page changed the collector: it failed, or returned no text of a sensible length")
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        raise Told("the page changed the collector: it returned no JSON") from None
 
 
 def checked(got):
     """What a page's collector returned, or an error that names what is wrong with it: the page can change every function the
     collector calls."""
     if not isinstance(got, dict):
-        raise RuntimeError(f"collector returned {type(got).__name__}, not an object")
+        raise Told(f"collector returned {type(got).__name__}, not an object")
     marks, supported = got.get("marks") or {}, got.get("supported") or []
     if not isinstance(marks, dict) or not isinstance(supported, list):
-        raise RuntimeError("collector returned marks or supported entry types of another kind")
+        raise Told("collector returned marks or supported entry types of another kind")
     times = {k: got.get(k) for k in ("ttfb", "response_end", "dcl", "load", "fcp", "lcp", "longtask_max")}
-    for name, v in (*times.items(), *marks.items()):
-        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)):
-            raise RuntimeError(f"collector returned no number for {str(name)[:40]}")
+    for name, v in (*times.items(), *(("a mark", v) for v in marks.values())):  # a mark's name can be the page's
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not abs(v) < 1e12):
+            raise Told(f"collector returned no number for {name}")
     return got
 
 
@@ -181,7 +203,7 @@ class Chromium:
         t0 = time.monotonic()
         self._do(page.goto(url, wait_until="load", timeout=timeout_s * 1000), timeout_s + SPARE_S)
         wall = (time.monotonic() - t0) * 1000
-        return json.loads(self._do(page.evaluate(collect), timeout_s + SPARE_S)), wall
+        return parsed(self._do(page.evaluate(collect), timeout_s + SPARE_S)), wall
 
     def close(self):
         """The browser, then Playwright's own process, which ends a browser that did not close."""
@@ -202,24 +224,34 @@ class Firefox:
     PREFS = {"browser.shell.checkDefaultBrowser": False, "app.update.disabledForTesting": True,
              "datareporting.policy.dataSubmissionEnabled": False, "toolkit.telemetry.enabled": False,
              "browser.aboutwelcome.enabled": False, "browser.startup.page": 0}
+    gone = ()  # what the connection raises once it is closed
+    ws = proc = None
 
     def __init__(self):
-        from websockets.sync.client import connect  # noqa: PLC0415 - only under `uv run --script` (D-067)
-        self.ws = None
+        from websockets.exceptions import ConnectionClosed  # noqa: PLC0415 - only under `uv run --script` (D-067)
+        from websockets.sync.client import connect  # noqa: PLC0415
+        self.gone = ConnectionClosed
         self.profile = Path(tempfile.mkdtemp(prefix="bk-firefox-"))
+        try:
+            self._start(connect)
+        except BaseException:
+            self.close()
+            raise
+
+    def _start(self, connect):
         (self.profile / "user.js").write_text("".join(f'user_pref("{k}", {json.dumps(v)});\n' for k, v in self.PREFS.items()))
         self.proc = subprocess.Popen([FIREFOX, "--headless", "--no-remote", "--profile", str(self.profile),
                                       "--remote-debugging-port", "0"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
         url = self._listening()
-        self.ws = connect(url.rstrip("/") + "/session", max_size=None, open_timeout=30)
+        self.ws = connect(url.rstrip("/") + "/session", max_size=MESSAGE_MAX, open_timeout=30)
         self.n = 0
         caps = self.send("session.new", {"capabilities": {}})["capabilities"]
         self.version = f"firefox {caps.get('browserVersion', '?')}"
         self.send("script.addPreloadScript", {"functionDeclaration": EARLY_JS})
 
     def _listening(self):
-        """The ws address firefox prints to stderr; stop the process group and raise if it never comes."""
+        """The ws address firefox prints to stderr, or an error if it never comes."""
         found = []
 
         def read():
@@ -232,20 +264,22 @@ class Firefox:
         while not found and time.monotonic() - t0 < 60 and self.proc.poll() is None:
             time.sleep(0.05)
         if not found:
-            self._kill()
             raise RuntimeError("browserbench: firefox printed no BiDi address within 60 s")
         return found[0]
 
     def send(self, method, params, seconds=130):
         end = time.monotonic() + seconds
         self.n += 1
-        self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
-        while (left := end - time.monotonic()) > 0:
-            msg = json.loads(self.ws.recv(timeout=left))
-            if msg.get("id") == self.n:
-                if msg.get("type") == "error":
-                    raise RuntimeError(f"bidi {method}: {msg.get('error')}: {msg.get('message')}")
-                return msg["result"]
+        try:
+            self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
+            while (left := end - time.monotonic()) > 0:
+                msg = json.loads(self.ws.recv(timeout=left))
+                if msg.get("id") == self.n:
+                    if msg.get("type") == "error":
+                        raise RuntimeError(f"bidi {method}: {msg.get('error')}: {msg.get('message')}")
+                    return msg["result"]
+        except self.gone:
+            raise Hung(f"the browser is gone, or sent more than {MESSAGE_MAX >> 20} MiB at once") from None
         raise TimeoutError(f"bidi {method}: events, but no answer")
 
     def run(self, url, collect, timeout_s):
@@ -253,7 +287,7 @@ class Firefox:
             uc = self.send("browser.createUserContext", {}, SPARE_S)["userContext"]  # its own cookies, storage and cache
             try:
                 got = self._run_in(uc, url, collect, timeout_s)
-            except TimeoutError:
+            except (TimeoutError, Hung):
                 raise
             except BaseException:
                 self.send("browser.removeUserContext", {"userContext": uc}, SPARE_S)
@@ -273,8 +307,8 @@ class Firefox:
         r = self.send("script.callFunction", {"functionDeclaration": collect, "target": {"context": ctx},
                                               "awaitPromise": True}, timeout_s + SPARE_S)
         if r.get("type") != "success":
-            raise RuntimeError(f"browserbench: collector failed: {r}")
-        return json.loads(r["result"]["value"]), wall
+            raise Told("the page changed the collector: it failed")
+        return parsed(r["result"].get("value")), wall
 
     def _kill(self):
         """The process group this driver started (start_new_session), by its recorded pid; never by name (D-002)."""
@@ -289,12 +323,13 @@ class Firefox:
                 continue
 
     def close(self):
-        if getattr(self, "ws", None) is not None:
+        if self.ws is not None:
             try:
                 self.send("browser.close", {}, SPARE_S)
             except Exception:  # noqa: BLE001 - the process group is stopped next anyway
                 pass
-        self._kill()
+        if self.proc is not None:
+            self._kill()
         shutil.rmtree(self.profile, ignore_errors=True)
 
 
@@ -312,24 +347,47 @@ def _pages(specs):
 
 
 def _url_pairs(urls):
-    """[(form, "<redacted>")], the longest first over all of them, so that no URL leaves the end of a longer one behind. The
-    forms: as given, as a browser prints it (percent signs for a space or a letter outside ASCII, the host in small letters),
-    decoded, and the path and the query of each on their own (a driver's error names the URL or a part of it)."""
+    """[(a `clean.Spelled`, "<redacted>")] for each URL whole, its path and its query, and for every piece between two separators on its
+    own, since a log can show any of them without the rest (the host, a login, one directory, one value). Nothing under four
+    characters: `?1` would take every 1 out of a text. A name of this machine itself (localhost, 127.0.0.1) stays."""
     forms = set()
     for url in urls:
         u = urlsplit(url)
-        parts = [(u.path, u.query, u.fragment)]
-        parts += [tuple(quote(p, safe=keep) for p in parts[0]) for keep in ("/%:@!$&'()*+,;=~?", "/%:@!$&'()*+,;=~?[]|^\\`{}")]
-        parts.append(tuple(unquote(p) for p in parts[0]))
-        for path, query, fragment in parts:
-            forms |= {path, query, fragment, f"{path}?{query}" if query else ""}
-            forms |= {urlunsplit((u.scheme, host, path or "/", query, fragment)) for host in (u.netloc, u.netloc.lower())}
-        forms |= {url, unquote(url)}
-    return [(s, "<redacted>") for s in sorted(forms, key=len, reverse=True) if s and s != "/"]
+        login, _, host = u.netloc.rpartition("@")
+        name = u.hostname or ""
+        try:
+            puny = name.encode("idna").decode()
+        except UnicodeError:  # a label too long, or empty
+            puny = name
+        for path in {u.path, posixpath.normpath(u.path) if u.path else ""}:
+            forms |= {path, u.query, u.fragment, f"{path}?{u.query}" if u.query else ""}
+            forms |= {urlunsplit((u.scheme, h, path or "/", u.query, u.fragment)) for h in (u.netloc, host, name, puny)}
+        forms |= {url, *re.split(r"[/;]", u.path), *re.split(r"[&=;]", u.query), u.fragment, *login.split(":"), login}
+        if not re.fullmatch(r"localhost|127\.[\d.]+|::1", name):
+            forms |= {host, name, puny}
+    forms |= {unquote(f) for f in forms} | {unquote(f.replace("+", " ")) for f in forms}
+    forms = [f for f in forms if len(f) > 3]
+    return [(clean.Spelled(forms), "<redacted>")] if forms else []
 
 
 def _redacted(text, urls):
     return clean.paths(text, _url_pairs(urls))
+
+
+CODE = re.compile(r"net::ERR_[A-Z_]+|NS_ERROR_[A-Z_]+|Timeout \d+ms exceeded")
+
+
+def _why(e, private, hidden):
+    """An error as a row's note. Of a `hidden` page only what cannot hold its address in any spelling: the kind of the error, a
+    browser's own code, or this module's own words."""
+    kind = e.__class__.__name__
+    if isinstance(e, Told):
+        return f"{kind}: {e}"[:200]
+    if not hidden:
+        return _redacted(f"{kind}: {e}", private)[:200]
+    code = CODE.search(str(e))
+    known = code and not any(code[0].lower() in unquote(url).lower() for url in private)
+    return f"{kind}: {code[0] if known else 'its text is left out, the page is private'}"
 
 
 def _hooks(specs, labels):
@@ -445,7 +503,7 @@ def main(argv=None):
                                 got, wall = drivers[name].run(url, collect[label], a.timeout)
                                 got = checked(got)
                             except Exception as e:  # noqa: BLE001 - one failed nav is one invalid run, not the batch
-                                got, wall, fail = {}, 0.0, _redacted(f"{e.__class__.__name__}: {e}", private)[:200]
+                                got, wall, fail = {}, 0.0, _why(e, private, label in a.redact_page)
                                 if isinstance(e, Hung):
                                     clean.say(f"browserbench: run {r} {name} {label}: {fail}; its browser is started again")
                                     drivers.pop(name).close()

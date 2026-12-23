@@ -88,10 +88,8 @@ def build(dest, name, spec, out=clean.say):
             raise SystemExit(f"corpus: {source} is missing on this host")
     if not os.path.lexists(dest):
         dest.mkdir(mode=0o755, parents=True)
-    if not ownership.mine(dest):
-        raise SystemExit(f"corpus: {dest} must be a directory of yours, no link, that nobody else can write to")
-    if ownership.way_in(dest):
-        raise SystemExit(f"corpus: {dest} lies under {ownership.way_in(dest)}, which another user can change")
+    if why := ownership.refusal(dest):
+        raise SystemExit(f"corpus: {why}")
     if root.is_symlink():
         raise SystemExit(f"corpus: {root} is a link; refusing to build through it")
     if root.exists():

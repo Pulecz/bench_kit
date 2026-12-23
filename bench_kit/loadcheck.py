@@ -128,7 +128,7 @@ def headroom(render_node=None, meminfo="/proc/meminfo", drm="/sys/class/drm"):
     "vram_total_gib"}: the memory a run can still take. `render_node` ("/dev/dri/renderD128"): whose VRAM to read;
     None reads none, and a GPU without amdgpu's counters gives None for both VRAM values (D-109)."""
     kb = {}
-    for line in Path(meminfo).read_text().splitlines():
+    for line in procfs.lines(procfs.text(meminfo)):
         k, _, v = line.partition(":")
         if k in ("MemAvailable", "SwapTotal", "SwapFree"):
             kb[k] = int(v.split()[0])

@@ -48,7 +48,7 @@ def _stat(pid):
 
 def _kib(pid, path, key):
     try:
-        for line in procfs.text(f"/proc/{pid}/{path}").splitlines():
+        for line in procfs.lines(procfs.text(f"/proc/{pid}/{path}")):
             if line.startswith(key):
                 return int(line.split()[1])
     except OSError:
@@ -60,7 +60,7 @@ def _status_kib(pid):
     """(VmRSS, VmHWM) of one read of /proc/PID/status, so the mark is never below the size; (0, 0) when it is gone."""
     got = {}
     try:
-        for line in procfs.text(f"/proc/{pid}/status").splitlines():
+        for line in procfs.lines(procfs.text(f"/proc/{pid}/status")):
             if line.startswith(("VmRSS:", "VmHWM:")):
                 got[line[:5]] = int(line.split()[1])
     except OSError:

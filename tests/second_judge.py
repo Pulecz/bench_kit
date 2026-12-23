@@ -226,7 +226,7 @@ def mann_whitney(va, vb):
     """(p, exact)."""
     m, n, u = len(va), len(vb), u_of(va, vb)
     pool = list(va) + list(vb)
-    if len(set(pool)) == len(pool):
+    if len(set(pool)) == len(pool) and max(m, n) <= 100:
         low = sum(orderings(k, m, n) for k in range(int(u) + 1))
         return min(1.0, float(2 * Fraction(low, choose(m + n, m)))), True
     total = m + n

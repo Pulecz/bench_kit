@@ -54,7 +54,7 @@ NAMES = frozenset(m for m, _ in METRICS)
 
 def client(text):
     """One fdinfo text -> {pdev, id, ns (gfx + compute), vram_kib}, or None when it is not a DRM client."""
-    kv = dict((k.strip(), v.strip()) for k, v in (line.split(":", 1) for line in text.splitlines() if ":" in line))
+    kv = dict((k.strip(), v.strip()) for k, v in (line.split(":", 1) for line in procfs.lines(text) if ":" in line))
     if "drm-client-id" not in kv:
         return None
 

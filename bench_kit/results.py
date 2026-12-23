@@ -9,26 +9,35 @@ invalid row is kept for the record and left out of every table. Run 0 is a first
 reported under its own condition, never mixed with the warm ones.
 """
 import csv
-import math
 import re
 from collections import defaultdict
+from pathlib import Path
 
 from . import clean
 
+LARGEST = 1e100  # a value beyond is no measurement, and its square no longer fits a float
 NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
 FIELDS = ["contender", "version", "condition", "metric", "unit", "run", "value", "valid", "note"]
 
 
 def _plain(v):
     """A field as read: one line, no escape. The file can come from anywhere, and its words are printed and compared."""
-    if not isinstance(v, str):
-        return v
-    v = clean.escapes(v) if clean.ODD.search(v) else v
-    return " ".join(v.splitlines()) if "\n" in v or "\r" in v else v
+    return clean.line(v) if isinstance(v, str) else v
+
+
+BAR = re.compile(r"#\s*(tolerance|deterministic)\s*:", re.I)  # a header line that says how a metric is judged
 
 
 def load(path):
-    header, rows = {}, []
+    header, rows, bars = {}, [], []
+
+    def data(fh):
+        for line in fh:
+            if not line.startswith("#"):
+                yield line
+            elif bar := BAR.match(line):
+                bars.append(bar[1].lower())
+
     with open(path, newline="") as fh:
         for line in fh:
             if not line.startswith("#"):
@@ -37,20 +46,24 @@ def load(path):
                 k, v = line[1:].split(":", 1)
                 header[_plain(k.strip())] = _plain(v.strip())
         fh.seek(0)
-        for r in csv.DictReader(l for l in fh if not l.startswith("#")):
+        for r in csv.DictReader(data(fh)):
             r = {_plain(k): _plain(v) for k, v in r.items()}
             if "contender" not in r and "viewer" in r:
                 r["contender"] = r["viewer"]
             rows.append(r)
+    if lost := sorted({b for b in bars if bars.count(b) > 1 or b not in header}):
+        raise ValueError(f"{Path(path).name}: `# {lost[0]}:` has to stand once, in small letters, above the rows: another one would be lost, "
+                         f"and its metrics judged by the general bar")
     return header, rows
 
 
 def valid(r):
-    """The row says yes and has a value. `nan` and `inf` are none: no comparison with them is ever true, so they passed."""
+    """The row says yes and has a value. `nan` and `inf` are none: no comparison with them is ever true, so they passed. Nor is
+    a number beyond `LARGEST`."""
     if str(r.get("valid", "")).strip().lower() not in ("yes", "1", "true") or r.get("value", "") == "":
         return False
     try:
-        return math.isfinite(float(r["value"]))
+        return abs(float(r["value"])) <= LARGEST  # false for nan
     except ValueError:
         return True  # no number at all: `aggregate` stops on it
 

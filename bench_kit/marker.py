@@ -52,8 +52,8 @@ def mark_dir():
             raise SystemExit(f"marker: {run} does not exist (no user runtime dir); set BENCH_KIT_MARK_DIR")
         d = run / "bench_kit"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not ownership.mine(d):
-        raise SystemExit(f"marker: {d} must be a directory of yours that nobody else can write to")
+    if why := ownership.refusal(d):
+        raise SystemExit(f"marker: {why}")
     return d
 
 
@@ -235,12 +235,12 @@ def main(argv=None):
     return rc
 
 
-def program(cmd):
+def program(cmd, cwd="."):
     """What a mark says about a command: its program's name, and the script's for an interpreter. Never an argument: a mark is
-    read by every session and goes into other projects' records, and an argument can be a password."""
+    read by every session and goes into other projects' records, and an argument can be a password. `cwd`: where the command runs."""
     name = Path(cmd[0]).name
     script = next((a for a in cmd[1:] if not a.startswith("-")), "") if INTERPRETER.fullmatch(name) else ""
-    return f"{name} {Path(script).name}" if script and Path(script).is_file() else name
+    return f"{name} {Path(script).name}" if script and Path(cwd, script).is_file() else name
 
 
 def busy_main(argv=None):

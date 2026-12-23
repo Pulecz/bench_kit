@@ -3,7 +3,7 @@
 In 0.x a new minor version may rename, remove or change a default; a patch only adds or fixes (D-014). The versions before
 the first public one are in the owner's lab repo.
 
-## 0.4.8 - 2026-12-23
+## 0.4.9 - 2026-12-23
 The first version published. Twenty of 21 claims proven (`TRUST.md`). Since 0.3.1, the copy this one was built on:
 
 Changed:
@@ -16,16 +16,23 @@ Fixed, and numbers change:
 - browserbench: the time of a page's last byte is an invalid row in Firefox (D-149). Its clock stops at the first part of a
   streamed page: 1 to 9 ms for a page of 1.5 s.
 
-After a review of 0.4.7 by another project (all fixed before anything was published):
+After two reviews by another project, of 0.4.7 and of its fixes (all fixed before anything was published, but for one accepted
+risk, D-166: `SECURITY.md`):
 - browserbench: Chromium runs in its own sandbox; a page that gives no answer in time is one invalid run and gets a new browser.
-- report: a CSV without a manifest opens with NOT PUBLISHABLE. results: `nan` and `inf` are invalid rows.
+- report: a CSV without a manifest opens with NOT PUBLISHABLE. results: `nan`, `inf` and anything beyond 1e100 are invalid rows,
+  and a second `# tolerance:` line is refused: one of the two would be lost.
+- compare, parity, crosscheck: an error ends with exit 2, never with the 1 that says FAIL. Above 100 runs a side the `p` is the
+  approximation, `p~`.
 - rig, marker, corpus, cmdbench: a directory, a link, a socket's name or an id that another user or a file could have chosen is
   checked before the kit writes, removes or stops anything by it. Variables named like a credential do not reach the program
   measured (D-164).
-- manifest: git runs no program that the tested tree's own config names; of the kernel's command line only words that can move a
-  number are kept whole.
+- manifest: git runs no program that the tested tree's own config names, and a file kept in git-lfs can read as changed;
+  of the kernel's command line only words that can move a number are kept whole.
 - clean: every line the kit prints is free of control sequences. Logs are readable by their owner only.
 - probes.ptyprobe, probes.region, probes.frames, service: limits on time and memory where a program sends without end.
+- probes.ptyprobe: an escape code the screen does not know is dropped whole, and text after an emoji's variation mark is drawn.
+- service: a health address that redirects is not up; a program that holds the port and says nothing holds it.
+- queue: a log directory that others can write to is refused, and `summary.json` names programs without their arguments.
 
 Fixed:
 - probes.sinktap: its lock file names rustix 1.1.7. The one before had an advisory (RUSTSEC-2026-0486) in functions the probe

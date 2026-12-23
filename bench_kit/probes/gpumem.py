@@ -4,6 +4,8 @@ bench (spike S10). fdinfo on kernel 7.2 once reported 923 GiB resident for one X
 16 GiB card, so the device-wide delta around a launch is the cross-check."""
 from pathlib import Path
 
+from .. import procfs
+
 UNITS = {"B": 1 / 1024, "KiB": 1, "MiB": 1024, "GiB": 1024 * 1024}
 
 
@@ -26,7 +28,7 @@ def clients_kib(texts):
     (i915 has neither: a row must not claim 0 there); 0 only when it is known, as for a process without a client."""
     seen = {}
     for text in texts:
-        kv = dict(line.split(":", 1) for line in text.splitlines() if ":" in line)
+        kv = dict(line.split(":", 1) for line in procfs.lines(text) if ":" in line)
         if "drm-client-id" not in kv:
             continue
 

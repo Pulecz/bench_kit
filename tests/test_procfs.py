@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """bench_kit.procfs: a process whose name is no UTF-8 is read, counted and stopped like any other."""
+import builtins
+import dis
 import os
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import types
 import unittest
 
 from bench_kit import loadcheck, manifest, marker, preflight, procfs, rig, service
@@ -108,6 +111,44 @@ class OddName(unittest.TestCase):
     def test_short_is_what_the_kernel_shows(self):
         self.assertEqual(procfs.short("a-long-program-name"), "a-long-program-")
         self.assertEqual(procfs.short("bk-odd-name-14\u00e9"), "bk-odd-name-14\ufffd")
+
+    def test_a_name_makes_no_line(self):
+        """U+0085 ends a line for `str.splitlines`, and a process may put it into its name: `x`, then a size of its choice."""
+        code = ("import ctypes, sys\nx = bytearray(40 << 20)\nctypes.CDLL(None).prctl(15, b'\\xc2\\x85VmRSS: 9 k', 0, 0, 0)\n"
+                "print('up', flush=True)\nsys.stdin.read()\n")
+        p = subprocess.Popen([sys.executable, "-I", "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.stdin.close)
+        self.assertEqual(p.stdout.readline(), b"up\n")
+        self.assertIn("\x85VmRSS: 9 k\n", procfs.text(f"/proc/{p.pid}/status"))
+        self.assertGreater(procstat._status_kib(p.pid)[0], 40 << 10)
+        self.assertEqual(procfs.lines("a\x85b\u2028c\x0b\x0c\x1c\rd\n\ne\n"), ["a\x85b\u2028c\x0b\x0c\x1c\rd", "", "e"])
+        self.assertEqual((procfs.lines(""), procfs.lines("a")), ([], ["a"]))
+
+    def test_no_other_way_to_split_a_text_of_proc(self):
+        proc = re.compile(r"procfs|/proc|meminfo|_read\(|\bproc\b|fdinfo")
+        found = [f"{p.name}:{n}" for top in ("bench_kit", "tools") for p in sorted((REPO / top).rglob("*.py")) if p.name != "procfs.py"
+                 for n, line in enumerate(p.read_text().splitlines(), 1)
+                 if "splitlines" in line and (proc.search(line) or p.name in ("gpuload.py", "gpumem.py", "disturb.py", "thermal.py", "threads.py", "procstat.py"))]
+        self.assertEqual(found, [])
+
+    def test_every_name_a_module_uses_is_there(self):
+        """A name that is missing is an error only where the line runs, and that can be on one box in ten (4738a65)."""
+        found = []
+        for p in sorted(p for top in ("bench_kit", "tools", "tests") for p in (REPO / top).rglob("*.py")):
+            code = [compile(p.read_text(), str(p), "exec")]
+            made, used = set(dir(builtins)) | {"__file__", "__doc__", "__name__", "__path__", "__package__", "__spec__"}, set()
+            while code:
+                c = code.pop()
+                for step in dis.get_instructions(c):
+                    if step.opname in ("STORE_GLOBAL", "STORE_NAME"):
+                        made.add(step.argval)
+                    elif step.opname == "LOAD_GLOBAL":
+                        used.add(step.argval)
+                code += [k for k in c.co_consts if isinstance(k, types.CodeType)]
+            found += [f"{p.name}: {name}" for name in sorted(used - made)]
+        self.assertEqual(found, [])
 
     def test_no_other_text_read_of_proc(self):
         """The rule that keeps it so: a text read of /proc elsewhere is a run that one odd name can end."""

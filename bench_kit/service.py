@@ -12,9 +12,10 @@ the point's arguments and environment, waited for until it answers, measured whi
                 w.row(contender=sweep.ident(p), metric=metric, unit=unit, value=value, ...)
         # here it is gone, its whole process group
 
-- **The answer is this server's.** Something that answers at `url` before the start is another server (a system service, a
+- **The answer is this server's.** A port that takes a connection before the start is another server's (a system service, a
   point that did not end): RuntimeError, nothing started. `url` counts as answered at HTTP 200, so a health page that says 503
-  while a model loads is waited for. `url` may be a callable instead: true once the server is up.
+  while a model loads is waited for, and so is one that redirects: give the address that answers itself. `url` may be a callable
+  instead: true once the server is up.
 - **A server that ends while it is waited for**, or does not answer within `timeout`, is an error with the last lines of its
   log, and is stopped.
 - **Stopping (D-002):** SIGTERM to the process group it was started in, SIGKILL after `grace` seconds, the exit status taken
@@ -27,10 +28,12 @@ import http.client
 import io
 import os
 import signal
+import socket
 import subprocess
 import time
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -90,33 +93,52 @@ class _ClockedHTTP(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
         return self.do_open(self._connection(http.client.HTTPSConnection), req, context=self._context)
 
 
-def _open(url, seconds):
-    return urllib.request.build_opener(_ClockedHTTP(seconds)).open(url, timeout=seconds)
+def _status(url, seconds):
+    """The HTTP status `url` answers with inside `seconds`, or None. Only the address asked is asked: a redirect is a status
+    like any other (a health page that sends you elsewhere has not said that it is well, and its body can be endless), and no
+    proxy stands between."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (_ClockedHTTP(seconds), urllib.request.HTTPErrorProcessor(), urllib.request.HTTPDefaultErrorHandler(),
+                    urllib.request.UnknownHandler()):
+        opener.add_handler(handler)
+    try:
+        with opener.open(url, timeout=seconds) as r:
+            return r.status
+    except urllib.error.HTTPError as e:  # 503 while a model loads
+        e.close()
+        return e.code
+    except (OSError, ValueError, http.client.HTTPException):  # nothing listens, a cut answer
+        return None
 
 
 def answers(url, timeout=5):
-    """True when `url` answers with HTTP 200 within `timeout` seconds."""
-    try:
-        with _open(url, timeout) as r:
-            return r.status == 200
-    except urllib.error.HTTPError as e:  # 503 while a model loads
-        e.close()
-        return False
-    except (OSError, ValueError, http.client.HTTPException):  # nothing listens, a cut answer
-        return False
+    """True when `url` itself answers with HTTP 200 within `timeout` seconds; a redirect is not followed."""
+    return _status(url, timeout) == 200
 
 
 def listens(url, timeout=5):
-    """True when anything at all answers at `url`, an error page too."""
+    """True when a program holds the port of `url`: it takes a connection, whatever it says then, and if it says nothing."""
+    u = urllib.parse.urlsplit(url)
+    port = u.port or {"http": 80, "https": 443}.get(u.scheme)
+    if not u.hostname or not port:
+        raise ValueError(f"service: {url!r} names no host and port")
     try:
-        _open(url, timeout).close()
-    except urllib.error.HTTPError as e:
-        e.close()
-    except http.client.HTTPException:  # it speaks something else, but it is there
-        pass
-    except (OSError, ValueError):
+        found = socket.getaddrinfo(u.hostname, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
         return False
-    return True
+    for family, kind, proto, _, address in found:
+        with socket.socket(family, kind, proto) as s:
+            s.settimeout(timeout)
+            try:
+                s.connect(address)
+                if s.getsockname() != s.getpeername():  # a port of the range new connections come from can meet itself
+                    return True
+            except TimeoutError:  # on this machine a full queue: it is there and takes nobody
+                if address[0].startswith("127.") or address[0] == "::1":
+                    return True
+            except OSError:
+                pass
+    return False
 
 
 def _group(pgid):
@@ -138,10 +160,13 @@ class Service:
         self.argv, self.url, self.env, self.cwd = [str(a) for a in argv], url, env, cwd
         self.log, self.timeout, self.grace = Path(log) if log else None, timeout, grace
         self.redact = clean.pairs(redact)  # {private path: label}, as a rig's; HOME reads ~ in any case
-        self.proc = self.pid = self.ready_s = self.stopped = None
+        self.proc = self.pid = self.ready_s = self.stopped = self.said = None
 
     def _up(self):
-        return self.url() if callable(self.url) else answers(self.url)
+        if callable(self.url):
+            return self.url()
+        self.said = _status(self.url, 5) or self.said
+        return self.said == 200
 
     def _tail(self):
         if not self.log:
@@ -174,7 +199,8 @@ class Service:
                 if up:
                     break
                 if time.monotonic() - t0 > self.timeout:
-                    raise RuntimeError(f"service: {self.argv[0]} did not answer within {self.timeout:g} s; {self._tail()}")
+                    raise RuntimeError(f"service: {self.argv[0]} did not answer within {self.timeout:g} s"
+                                       + (f" with HTTP 200, last with {self.said}" if self.said else "") + f"; {self._tail()}")
                 time.sleep(LOOK_S)
             self.ready_s = time.monotonic() - t0
         except BaseException:

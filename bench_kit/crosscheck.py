@@ -98,7 +98,7 @@ def _manifest_inside(f, where, csv, lo, hi):
     side = csv.with_name(csv.name[:-len(csv.suffix)] + ".manifest.json") if csv.suffix else csv
     if side == csv or not side.is_file():
         return False
-    doc = json.loads(side.read_text())
+    doc = clean.lined(json.loads(side.read_text()))
     at = [(doc.get(k) or {}).get("time") if isinstance(doc.get(k), dict) else None for k in ("start", "end")]
     if None in at:
         return False
@@ -124,7 +124,7 @@ def queue_dir(logd):
     """A queue's log dir -> Found."""
     logd, f = Path(logd), Found()
     where = logd.name
-    summary = json.loads((logd / "summary.json").read_text())
+    summary = clean.lined(json.loads((logd / "summary.json").read_text()))
     log = last_series((logd / "series.log").read_text())
     if log is None:
         f.bad.append(f"{where}: series.log holds no series")
@@ -176,7 +176,7 @@ def state_file(path):
     """A chunked run's `<run>.state.json` -> Found."""
     path, f = Path(path).resolve(), Found()
     run = path.name[:-len(".state.json")]
-    chunks = json.loads(path.read_text())["chunks"]
+    chunks = clean.lined(json.loads(path.read_text()))["chunks"]
     said = {}
     vpath = path.with_name(f"{run}.verdict.md")
     for line in vpath.read_text().splitlines() if vpath.is_file() else []:
@@ -215,6 +215,7 @@ def check(path):
     raise ValueError(f"crosscheck: {path} is neither a queue's log dir (summary.json, series.log) nor a *.state.json")
 
 
+@clean.verdict
 def main(argv=None):
     ap = argparse.ArgumentParser(description="cross-read a run's logs, states and file times (C-1)")
     ap.add_argument("path", nargs="+", help="a queue's log dir, or a chunked run's .state.json")

@@ -54,7 +54,7 @@ BUSY_BAR = loadcheck.BAR  # foreign cores on the run's own L3 domain, its mean (
 def cpu_busy(text=None):
     """{cpu: busy ticks} from /proc/stat (or `text`): user, nice, system, irq, softirq, steal."""
     out = {}
-    for line in (procfs.text("/proc/stat") if text is None else text).splitlines():
+    for line in procfs.lines(procfs.text("/proc/stat") if text is None else text):
         if line.startswith("cpu") and line[3:4].isdigit():
             f = line.split()
             v = [int(x) for x in f[1:9]]

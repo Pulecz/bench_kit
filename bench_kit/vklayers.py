@@ -14,7 +14,8 @@ them, on every box the same.
 - The directories are the loader's, read from the contender's own environment: its fresh HOME hides the owner's
   `~/.local/share/vulkan`, so a layer there (Steam's) is neither loaded nor listed.
 - A switch is a name a manifest's author chose, and any package or any variable of the caller's can bring a manifest. Only a
-  name made for the job is set (`SWITCH`); another one (HOME, LD_PRELOAD) is refused and named, and its layer stays on.
+  name that begins as every known one does is set (`SWITCH`), to a short word. Another one is refused and named, and its layer
+  stays on: HOME, NODE_OPTIONS, and ELECTRON_DISABLE_SANDBOX too, so "DISABLE" anywhere in the name is not enough.
 - A bench that measures a layer takes its variable out of the environment again: `record["off"]` names it.
 """
 import json
@@ -23,7 +24,8 @@ from pathlib import Path
 
 KEEP = ("VK_LAYER_MESA_device_select",)
 SUB = "vulkan/implicit_layer.d"
-SWITCH = re.compile(r"(?=[A-Za-z0-9_]*DISABLE|NO)[A-Z][A-Za-z0-9_]*")  # DISABLE_X, SOME_LAYER_DISABLE, NODEVICE_SELECT
+SWITCH = re.compile(r"DISABLE_[A-Za-z0-9_]+")
+VALUE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 
 
 def dirs(env):
@@ -63,7 +65,7 @@ def off(env):
     for name, switch in found:
         if name in KEEP:
             continue
-        if any(not SWITCH.fullmatch(k) or "\0" in v for k, v in switch.items()):
+        if any(not SWITCH.fullmatch(k) or not VALUE.fullmatch(v) for k, v in switch.items()):
             rec.setdefault("switch refused", {})[name] = " ".join(switch)
         elif switch:
             more.update(switch)

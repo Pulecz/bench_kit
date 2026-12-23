@@ -34,15 +34,15 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from . import clean, procfs
+from . import clean, gitread, procfs
 from . import labels as label_map
 from .probes import thermal
 
 
 
-def _run(argv, env=None):
+def _run(argv):
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20, env=env)
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20)
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"? ({e.__class__.__name__})"
     return r.stdout.strip() if r.returncode == 0 else f"? (exit {r.returncode})"
@@ -57,7 +57,8 @@ def _read(path, default="?"):
 
 def _sha256(path):
     try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        with open(path, "rb") as fh:
+            return hashlib.file_digest(fh, "sha256").hexdigest()
     except OSError:
         return "?"
 
@@ -82,7 +83,7 @@ def mem_mb(meminfo="/proc/meminfo"):
     """MemTotal, MemAvailable, SwapTotal and SwapFree in MB; a queue step reads it at its start and end
     (2026-10-17: a small notebook's two rounds disagree and nothing said whether the box swapped)."""
     mem = {}
-    for line in _read(meminfo, "").splitlines():
+    for line in procfs.lines(_read(meminfo, "")):
         k, _, v = line.partition(":")
         if k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
             mem[k] = int(v.split()[0]) // 1024  # MB
@@ -257,7 +258,9 @@ def _outputs():
     } for o in outs]
 
 
-SECTION_MAX = 16 << 20  # a table of names or a compiler's note is far smaller; a sparse file claims any size
+SECTION_MAX = 1 << 16  # bytes read of a section: a compiler's note is a few hundred
+NAMES_MAX = 1 << 20    # of the table of section names; a file that claims more is not read
+COMPILERS_MAX = 20     # and 200 characters each: a program can write anything there, and the record is printed
 
 
 def elf_sections(path, names):
@@ -272,20 +275,22 @@ def elf_sections(path, names):
             table, = struct.unpack_from("<Q", head, 0x28)
             size, count, strings = struct.unpack_from("<3H", head, 0x3A)
             whole = os.fstat(f.fileno()).st_size  # a size in the file is a claim: nothing larger than the file is asked for
-            if size * count > whole:
+            if size != 64 or size * count > whole:
                 return {}
             f.seek(table)
             raw = f.read(size * count)
             sections = [struct.unpack_from("<2I4Q", raw, i * size) for i in range(count)]
-            if sections[strings][5] > min(whole, SECTION_MAX):
+            if sections[strings][5] > min(whole, NAMES_MAX):
                 return {}
             f.seek(sections[strings][4])
             text = f.read(sections[strings][5])
+            left = {name: name.encode() + b"\0" for name in names}
             for s in sections:
-                name = text[s[0]:text.index(b"\0", s[0])].decode("ascii", "replace")
-                if name in names and s[1] != 8 and s[5] <= min(whole, SECTION_MAX):  # 8: a section without bytes in the file
+                name = next((n for n, raw in left.items() if text.startswith(raw, s[0])), None)
+                if name and s[1] != 8 and s[5] <= whole:  # 8: a section without bytes in the file
+                    del left[name]  # the first of a name: 65,000 of one name are read once
                     f.seek(s[4])
-                    out[name] = f.read(s[5])
+                    out[name] = f.read(min(s[5], SECTION_MAX))
     except (OSError, struct.error, IndexError, ValueError):
         return {}
     return out
@@ -300,7 +305,7 @@ def compilers(path):
     go = got.get(".go.buildinfo", b"")
     if go.startswith(b"\xff Go buildinf:") and len(go) > 33 and go[15] & 2:  # since Go 1.18: a length byte, then the version
         out.add(go[33:33 + go[32]].decode(errors="replace"))
-    return sorted(out)
+    return sorted({clean.line(t)[:200] for t in out} - {""})[:COMPILERS_MAX]
 
 
 def build_record(binary, version_argv=None):
@@ -312,40 +317,21 @@ def build_record(binary, version_argv=None):
             "compilers": compilers(binary)}
 
 
-def git_env(repo):
-    """The environment for reading a tree with git and running nothing that the tree names. Its .git/config can: a program that
-    lists changed files (core.fsmonitor), one that checks signatures, and a filter for a file that looks changed. The
-    first two are switched off, a filter of the tree's own config is replaced by `cat`, so its files read as changed; the
-    filters of the user's and the system's config stay (git-lfs)."""
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}
-    found = _run(["git", "-C", str(repo), "config", "-z", "--show-scope", "--includes", "--name-only", "--get-regexp", r"^filter\."], env)
-    words = found.split("\0")
-    own = {name.rsplit(".", 1)[0] for scope, name in zip(words[::2], words[1::2]) if scope in ("local", "worktree")}
-    pairs = [("core.fsmonitor", "false"), ("log.showSignature", "false")]
-    for name in sorted(own):
-        pairs += [(f"{name}.process", ""), (f"{name}.clean", "cat"), (f"{name}.required", "false")]
-    n = int(env.get("GIT_CONFIG_COUNT") or 0)
-    for i, (key, value) in enumerate(pairs, n):
-        env.update({f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value})
-    return {**env, "GIT_CONFIG_COUNT": str(n + len(pairs))}
-
-
 def repo_state(repo, tested=None, version_argv=None, exported=True):
     """The project under test: its git state, and the tested binary's version, hash and age. `exported=False` reads
-    git only (the driver's own revision is never the tested build)."""
-    env = git_env(repo)
-    git = lambda *a: _run(["git", "-C", str(repo), *a], env)  # noqa: E731
+    git only (the driver's own revision is never the tested build). The tree's own settings run nothing (`gitread`)."""
     # A fleet payload has no .git (T-097): `fleet` exports the payload's describe, and a step that builds another
     # commit exports that one (a build from an archive, 2026-10-17). Set, it wins; git's own answer is kept beside it.
     described = os.environ.get("BENCH_KIT_TESTED_DESCRIBE") if exported else None
-    git_describe = git("describe", "--tags", "--dirty", "--always")
+    lines = gitread.changed(repo)
+    git_describe = gitread.describe(repo, lines)
     out = {
         "describe": described or git_describe,
         "describe_source": "BENCH_KIT_TESTED_DESCRIBE" if described else "git",
         **({"git_describe": git_describe} if described else {}),
-        "head": git("rev-parse", "HEAD"),
-        "log": git("log", "-5", "--oneline").splitlines(),
-        "status_short": git("status", "--short", "--untracked-files=no").splitlines(),
+        "head": gitread.read(repo, "rev-parse", "HEAD"),
+        "log": gitread.read(repo, "log", "-5", "--oneline", "--no-show-signature").splitlines(),
+        "status_short": ["? (not known)"] if lines is None else lines,
     }
     if tested:
         out.update(build_record(tested, version_argv))
@@ -456,7 +442,7 @@ def driver_state(driver):
     """The consumer's own bench script: its path, sha256 and its repository's state (D-016; a consumer whose
     `repo` is the program under test; a consumer had no record of the bench's own revision)."""
     d = Path(driver).resolve()
-    top = _run(["git", "-C", str(d.parent), "rev-parse", "--show-toplevel"])
+    top = gitread.read(d.parent, "rev-parse", "--show-toplevel")
     return {"path": str(d), "sha256": _sha256(d),
             "repo": repo_state(top, exported=False) if not top.startswith("?") else {"describe": top}}
 
@@ -474,7 +460,7 @@ def static(project, repo, tested=None, files=(), argv=(), contenders=None, extra
     unknown = sorted(set(builds or {}) - set(contenders)) if contenders else []
     if unknown:
         raise ValueError(f"manifest: builds name {', '.join(unknown)}, which `contenders` does not")
-    cpu_model = next((l.split(":", 1)[1].strip() for l in _read("/proc/cpuinfo", "").splitlines() if l.startswith("model name")), "?")
+    cpu_model = next((l.split(":", 1)[1].strip() for l in procfs.lines(_read("/proc/cpuinfo", "")) if l.startswith("model name")), "?")
     pk = packages()
     doc = {
         "manifest_version": 2,
@@ -559,7 +545,7 @@ def diff(a_path, b_path):
     from before D-163 does not differ by a name."""
     from .compare import flat
     names, _ = label_map.pick(None)
-    a, b = (flat(label_map.record(json.loads(Path(p).read_text()), names)) for p in (a_path, b_path))
+    a, b = (flat(label_map.record(clean.lined(json.loads(Path(p).read_text())), names)) for p in (a_path, b_path))
     for side in (a, b):
         side.pop("name_labels", None)
     out = [f"{k}: {a.get(k, '-')} -> {b.get(k, '-')}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]

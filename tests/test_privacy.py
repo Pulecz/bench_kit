@@ -159,8 +159,8 @@ class Privacy(unittest.TestCase):
         self.assertIn("hello from ~/x", log)
         self.assertIn("<corpus:real>/none", log)
         summary = json.loads((self.out / "queue" / "summary.json").read_text())
-        self.assertEqual((summary["file"], summary["steps"][0]["dir"], summary["steps"][1]["argv"]),
-                         ("~/q.toml", "~", ["cat", "<corpus:real>/a.txt"]))
+        self.assertEqual((summary["file"], summary["steps"][0]["dir"], summary["steps"][1]["program"]),
+                         ("~/q.toml", "~", "cat"))
         self.assertTrue((self.out / "queue" / "noisy.alongside").read_text().startswith("hello from ~/x"))
 
         # cmdbench, results.Writer, manifest: a contender whose error line names the private corpus

@@ -21,7 +21,7 @@ import warnings
 from unittest import mock
 from pathlib import Path
 
-from bench_kit import chunks, compare, manifest, preflight, profiles, results, rig
+from bench_kit import chunks, compare, manifest, preflight, procfs, profiles, results, rig
 from bench_kit.probes import procstat
 from tests import common
 from tests.common import MARKS, REPO, tmpdir
@@ -182,6 +182,18 @@ class Compare(unittest.TestCase):
             self.assertIn("controls (none given)", same["text"])
         finally:
             shutil.rmtree(d)
+
+    def test_a_bar_that_would_be_lost_is_refused(self):
+        """Of two `# tolerance:` lines the second replaced the first, whose metrics then passed by the general bar."""
+        head, d = ",".join(results.FIELDS) + "\n", Path(self.enterContext(tempfile.TemporaryDirectory(prefix="bk-bar-")))
+        row = "a,1,warm,m,ms,1,5,yes,\n"
+        for i, text in enumerate(("# tolerance: m=1\n# tolerance: k=1\n" + head + row, "# Tolerance: m=1\n" + head + row, head + row + "# tolerance: m=1\n" + row,
+                                  "# deterministic: m\n" + head + row + "# deterministic: k\n" + row)):
+            (d / f"{i}.csv").write_text(text)
+            with self.assertRaisesRegex(ValueError, "has to stand once"):
+                results.load(d / f"{i}.csv")
+        (d / "good.csv").write_text("# tolerance: m=1, k=2%\n# note: a\n# note: b\n# tolerance of the box: 3\n" + head + row)
+        self.assertEqual((results.load(d / "good.csv")[0]["tolerance"], len(results.load(d / "good.csv")[1])), ("m=1, k=2%", 1))
 
     def test_mann_whitney_p_is_shown_never_decides(self):
         # T-013, D-027: the exact distribution and the standard table's critical values
@@ -1083,6 +1095,7 @@ class Probes(unittest.TestCase):
                  "        at = time.monotonic_ns()\n"
                  "        w(b'\\x1b[11;1H\\x1b[7m EVENT-%05d \\x1b[0m' % k)\n"
                  "        f.write('%d %d\\n' % (k, at)); f.flush()\n"
+                 "    w(b'\\x1b[1;1HSTAMPED')  # the last event is on the screen before its stamp is in the file\n"
                  "    os.read(0, 1)\n")
         with tempfile.TemporaryDirectory() as d:
             stamps = Path(d) / "stamps"
@@ -1097,6 +1110,7 @@ class Probes(unittest.TestCase):
                     sent = p.send(b"x")
                     got[k] = (p.wait_text(f"EVENT-{k:05d}", 5, after=sent) if k % 2 == 0
                               else p.wait_lines_change("EVENT-", before, 5, after=sent))
+                self.assertIsNotNone(p.wait_text("STAMPED", 10), p.text()[:300])
             finally:
                 p.close()
             wrote = dict(map(int, line.split()) for line in stamps.read_text().splitlines())
@@ -1569,10 +1583,14 @@ class CliHalf(unittest.TestCase):
         (d / "c" / "link").symlink_to(d / "c" / "big")
         self.assertGreater(pagecache.cached_pct(d / "c"), 99)
         self.assertEqual(pagecache.evict(d / "c"), 3)
-        self.assertLess(pagecache.cached_pct(d / "c"), 1)
+        self.assertLess(pagecache.put(d / "c", "cold")[0], 1)
         (d / "c" / "big").read_bytes()
         self.assertGreater(pagecache.cached_pct(d / "c"), 99)
         self.assertEqual(pagecache.put(d / "c", "cold"), (0.0, None))
+        (d / "c" / "big").read_bytes()
+        real, tries = pagecache.evict, []
+        with mock.patch.object(pagecache, "evict", lambda root: tries.append(root) or len(tries) > 2 and real(root)):  # two that do nothing
+            self.assertEqual((pagecache.put(d / "c", "cold"), len(tries)), ((0.0, None), 3))
         self.assertEqual(pagecache.put(d / "c", "warm"), (100.0, None))
         self.assertIsNone(pagecache.cached_pct(d / "c" / "empty"))
         t = tmpdir()
@@ -1609,7 +1627,7 @@ class CliHalf(unittest.TestCase):
             path = cmdbench.run(cs, d / "corpus", "tiny", 1, d / "res" / "bad.csv", REPO, cache="cold", **kw)
         rows = results.load(path)[1]
         self.assertEqual({r["valid"] for r in rows}, {"no"})
-        self.assertIn("not cold: 100.0 %", rows[0]["note"])
+        self.assertRegex(rows[0]["note"], r"not cold: (100|9\d)\.\d %")  # under memory pressure the kernel takes back a page by itself
         with self.assertRaises(SystemExit):
             cmdbench.run(cs, d / "corpus", "tiny", 1, d / "res" / "x.csv", REPO, cache="hot", **kw)
 
@@ -2314,7 +2332,7 @@ class Queue(unittest.TestCase):
     @staticmethod
     def group(stat):
         try:
-            return int(stat.read_text().rsplit(")", 1)[1].split()[2])
+            return int(procfs.text(stat).rsplit(")", 1)[1].split()[2])
         except OSError:
             return 0
 
@@ -3866,7 +3884,7 @@ class Browserbench(unittest.TestCase):
             self.assertEqual(m["pages"], {"tags": "http://h:1/tags", "picture": "<redacted>"})
             _h, got = results.load(d / "r.csv")
             failed = [r for r in got if r["condition"] == "picture" and r["valid"] == "no"]
-            self.assertTrue(failed and "<redacted>" in failed[0]["note"])
+            self.assertIn("TimeoutError: its text is left out, the page is private", {r["note"] for r in failed})
             ends = {r["condition"] for r in got if r["metric"] == "response_end_ms" and r["valid"] == "yes"}
             self.assertEqual(ends, {"tags", "picture"})
             with self.assertRaises(SystemExit):
