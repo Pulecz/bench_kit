@@ -11,7 +11,8 @@ money. Read this before you open anything.
 - Supported: Arch Linux with sway.
 
 ## Issues
-- Report at https://git.pulec.foo/bench_kit/issue-new.html.
+- Report at https://git.pulec.foo/bench_kit/issue-new.html. GitHub holds a mirror only: an issue opened there is read, and
+  one that is accepted is copied to git.pulec.foo by hand; a pull request there is handled like any other.
 - One problem per issue: what you did, what happened, what you expected, the kit's version, the machine (CPU, graphics
   card), `sway --version`. A wrong number is best shown by the output of `python -I tools/known.py`.
 - Written with an LLM? Say so, and check that it is true before you send it.

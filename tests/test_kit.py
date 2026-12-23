@@ -746,8 +746,13 @@ class Probes(unittest.TestCase):
         p = subprocess.Popen([sys.executable, "-c", "import time\nt=time.time()\nwhile time.time()-t<3: pass"])
         try:
             time.sleep(0.2)
+            # against the kernel's own run time, never a fixed share: at load 36 the loop got 45 % of a core (2026-12-23)
+            ran = lambda: (int(Path(f"/proc/{p.pid}/schedstat").read_text().split()[0]) / 1e9, time.monotonic())  # noqa: E731
+            cpu, at = ran()
             rows = threads.window(procstat.Tree(p.pid), 0.6)
-            self.assertGreater(rows[0][1], 50)
+            cpu, at = (now - then for now, then in zip(ran(), (cpu, at)))
+            self.assertGreater(rows[0][1], 5)
+            self.assertAlmostEqual(rows[0][1], cpu / at * 100, delta=10)
             m = threads.mappings([p.pid])
             self.assertGreater(m["total_kib"], 1000)
             self.assertGreaterEqual(m["threads"], 1)

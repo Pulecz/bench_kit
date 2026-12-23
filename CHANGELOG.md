@@ -3,7 +3,7 @@
 In 0.x a new minor version may rename, remove or change a default; a patch only adds or fixes (D-014). The versions before
 the first public one are in the owner's lab repo.
 
-## 0.4.6 - 2026-12-22
+## 0.4.7 - 2026-12-23
 The first version published. Twenty of 21 claims proven (`TRUST.md`). Since 0.3.1, the copy this one was built on:
 
 Changed:
@@ -31,6 +31,8 @@ Added:
 - queue: a time window, `soft_at` and `stop_at` (D-156), and a step's `quiet` can ask for a low 1-minute load.
 - manifest: the compilers of the tested program, one build per program, and `tools/manifest.py --diff A B`, what differs
   between two runs' machines (D-157); a hybrid processor's fast and slow cores (D-142).
+- manifest: names of your unpublished projects are replaced by the labels of your label map (llm_slop_rules' `labels.tsv`)
+  in the package list, process names, window names and commit subjects (D-163). Without that file nothing changes.
 - vkbd: `VirtualPointer.nudge`, a motion of part of a pixel (D-138). window: `no_titlebar` for a run on a real display (D-140).
 - probes.ptyprobe: `resize`, a terminal's new size with the moment before it. probes.thermal: the clock under load.
 - rig: `check_contender(pid, cpus=...)` for a bench that places its programs itself (D-136).

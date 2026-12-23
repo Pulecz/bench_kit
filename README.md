@@ -9,7 +9,7 @@ It was vibecoded: pulec had it written by Claude Opus 5.5, Claude Opus 5.6 and C
 [llm_slop_rules](https://git.pulec.foo/llm_slop_rules). No human wrote it line by line. Treat it as potentially
 dangerous: it may contain hallucinated code.
 
-Version 0.4.6, the first one published. Built and measured on one person's machines.
+Version 0.4.7, the first one published. Built and measured on one person's machines.
 
 ## Not proven yet - read this before you quote a number
 The kit has 21 claims, each with its own test. **Twenty have passed, one has not** ([TRUST.md](TRUST.md) has them
@@ -100,6 +100,7 @@ this kit is for.
 ## Feedback
 Tell us where it measures wrong or gets in the way: https://git.pulec.foo/bench_kit/issue-new.html. The form is
 moderated, and no response time is promised. Changes: [CONTRIBUTING.md](CONTRIBUTING.md).
+This repo's home is https://git.pulec.foo/bench_kit; a copy on GitHub is a mirror of it.
 
 ## License
 GPL-3.0-or-later ([LICENSE](LICENSE)).

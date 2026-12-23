@@ -16,7 +16,8 @@ be a private path); the kernel command line has its root= UUID redacted; open wi
 per app_id, never titles. The `redact` map ({path: label}) and HOME -> `~` reach every string the manifest
 records (D-016, a solver workbench's handoff 2026-10-10: a home path in `tested.binary` and the host name reached a
 published repository); `host=` a label or False; `write(..., packages=False)` keeps the package list off the
-disk (its count and sha256 stay); `capture(..., processes=False)` leaves the process names out.
+disk (its count and sha256 stay); `capture(..., processes=False)` leaves the process names out. The names of the owner's
+unpublished projects in what the kit reads from the machine read as the labels of their label map (`labels`, D-163).
 
 The tested binary's record carries the compilers it names itself (T-132, D-157), and `static(..., builds={"old": path,
 "new": {"binary": path, "describe": "v1.2-3-gabc1234"}})` records one build per contender, for a run that compares two builds
@@ -34,6 +35,7 @@ import time
 from collections import Counter
 from pathlib import Path
 from . import clean
+from . import labels as label_map
 from .probes import thermal
 
 
@@ -454,40 +456,61 @@ def packages_header(host):
             " and packages_sha256 cover the lines below")
 
 
-def write(csv_path, static_part, pk, start, end, packages=True, rig=None, processes=True):
+def labelled(doc, pk, labels=None):
+    """(record, package list) with the label map's labels in place of its names (D-163); the count and the checksum are those
+    of the list as saved, and `name_labels` in the record says how far it went. `labels` as in `write`."""
+    names, every = label_map.pick(labels)
+    if not names:
+        return doc, pk
+    doc, pk = label_map.record(doc, names, every), label_map.packages(pk, names)
+    return {**doc, "packages_count": len(pk.splitlines()), "packages_sha256": hashlib.sha256(pk.encode()).hexdigest(),
+            "name_labels": "all" if every else "machine"}, pk
+
+
+def write(csv_path, static_part, pk, start, end, packages=True, rig=None, processes=True, labels=None):
     """`<stem>.manifest.json` beside the CSV, and `<stem>.packages.txt` unless `packages=False` (the manifest
     keeps the count and the sha256 either way, D-016); the list's first line names the measuring machine as the
     manifest's `host` does (`packages_header`, D-119). With `rig` (a `Rig`, once it is down), its load check goes in
     as `rig_load`, as `capture` does (D-097), and what it read back from its contenders as `rig_isolation` (C-20), and
     the implicit Vulkan layers it turned off as `rig_vulkan_layers` (D-139);
-    `processes=False` leaves the load check's process names out."""
+    `processes=False` leaves the load check's process names out. `labels` (D-163): None puts the label map's labels into what
+    the kit read from the machine (package list, process names, window names, a repository's last commits and changed files),
+    "all" into the caller's own words too, False into nothing; without a map on this machine nothing changes."""
     csv_path = Path(csv_path)
     stem = csv_path.with_suffix("")
     doc = {**static_part, "start": start, "end": end}
     if rig is not None:
         doc["rig_load"], doc["rig_isolation"] = _rig_load(rig, processes), _rig_isolation(rig)
         doc["rig_vulkan_layers"] = getattr(rig, "vk_layers", None) or {"note": "this process made no environment with env_for"}
-    Path(f"{stem}.manifest.json").write_text(json.dumps(clean.doc(doc), indent=1, sort_keys=False) + "\n")
+    doc, pk = labelled(clean.doc(doc), pk, labels)
+    Path(f"{stem}.manifest.json").write_text(json.dumps(doc, indent=1, sort_keys=False) + "\n")
     if packages:
         Path(f"{stem}.packages.txt").write_text(packages_header(static_part["host"]) + "\n" + pk + "\n")
     return Path(f"{stem}.manifest.json")
 
 
-def packages_of(manifest_path):
-    """{package: version} of the `.packages.txt` beside a manifest, without its first line (D-119); None without the file."""
+def packages_of(manifest_path, names=None):
+    """{package: version} of the `.packages.txt` beside a manifest, without its first line (D-119); None without the file.
+    `names` (`labels.load`): labels in place of the names in it."""
     p = Path(str(manifest_path).removesuffix(".manifest.json") + ".packages.txt")
     if not p.is_file():
         return None
-    return dict(ln.split(" ", 1) for ln in p.read_text().splitlines() if " " in ln and not ln.startswith("#"))
+    return dict(ln.split(" ", 1) for ln in label_map.packages(p.read_text(), names).splitlines() if " " in ln and not ln.startswith("#"))
 
 
 def diff(a_path, b_path):
     """What differs between the rigs of two runs, one line each: every field of the two manifests but what changes during a
-    run, then every other changed package of the lists beside them."""
+    run, then every other changed package of the lists beside them. Both sides get the label map's labels first, so a record
+    from before D-163 does not differ by a name."""
     from .compare import flat
-    a, b = (flat(json.loads(Path(p).read_text())) for p in (a_path, b_path))
+    names, _ = label_map.pick(None)
+    a, b = (flat(label_map.record(json.loads(Path(p).read_text()), names)) for p in (a_path, b_path))
+    for side in (a, b):
+        side.pop("name_labels", None)
     out = [f"{k}: {a.get(k, '-')} -> {b.get(k, '-')}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-    pa, pb = packages_of(a_path), packages_of(b_path)
+    pa, pb = packages_of(a_path, names), packages_of(b_path, names)
+    if pa and pa == pb:
+        out = [ln for ln in out if not ln.startswith("packages_sha256: ")]  # one list, saved with and without labels
     if pa is None or pb is None:
         return out + ["other packages: not compared, " + " and ".join(str(p) for p, k in ((a_path, pa), (b_path, pb)) if k is None)
                       + " has no .packages.txt beside it"]
@@ -513,8 +536,8 @@ def main(argv=None):
             print(f"manifest: {e}", file=sys.stderr)
             return 2
         return 0
-    s, _ = static("probe", Path.cwd(), argv=argv or sys.argv)
-    print(json.dumps({**s, "now": capture("now")}, indent=1))
+    s, pk = static("probe", Path.cwd(), argv=argv or sys.argv)
+    print(json.dumps(labelled({**s, "now": capture("now")}, pk)[0], indent=1))
     return 0
 
 

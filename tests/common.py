@@ -20,6 +20,8 @@ os.environ["BENCH_KIT_MARK_DIR"] = str(MARKS)
 # The suite runs on a box doing other work (the workstation at load 17-27 on 2026-10-30): every Rig.up here is forced past the
 # load check (D-093), which still reads and records; class LoadCheck takes the variable out to test the refusal.
 os.environ["BENCH_KIT_FORCE"] = "1"
+# No test reads the owner's label map (D-163): an empty one, and a made-up one where a test is about it.
+os.environ["PUBLIC_RELEASE_LABELS"] = "/dev/null"
 # Where every other session's rigs mark themselves; the suite's own marks never land there.
 OWNER_MARKS = Path(f"/run/user/{os.getuid()}/bench_kit")
 _PID = os.getpid()

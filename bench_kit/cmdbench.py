@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import labels as label_map
 from . import manifest, marker, pagecache, results
 from . import sweep as _sweep
 from .probes import cmd, disturb
@@ -57,13 +58,14 @@ class Contender:
 
 
 def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=False, env=None, header=None,
-        log=print, sweep=None, monitor=True, floor_n=10, cpus=None, cache=None, **static_kw):
+        log=print, sweep=None, monitor=True, floor_n=10, cpus=None, cache=None, labels=None, **static_kw):
     """Runs 1..runs (0..runs with `first`: run 0 is reported as `<label>-first`) of every contender,
     round-robin. Each launch gets a fresh work dir under `scratch` (default: beside the CSV). `sweep`: the
     space the contenders came from (`sweep.contenders`), recorded in the manifest as `sweep` (D-018). `monitor`:
     the `foreign_*` metrics per launch, and a `monitor` header naming the cpus of each side (D-026). `cpus`: the cpus the
     contenders' argv pins itself to (taskset), for the monitor only: it then also names a busy SMT sibling (T-060). `cache`: None (as it is),
-    "cold" or "warm", the corpus's state in the page cache before every launch (module doc, D-141).
+    "cold" or "warm", the corpus's state in the page cache before every launch (module doc, D-141). `labels`: as
+    `manifest.write`'s, the label map's labels for the names in the manifest and the package list (D-163).
     `static_kw` goes to `manifest.static`; its `extra` joins the `corpus`, `sweep` and `contender_env` fields cmdbench
     writes (a key named like one of them exits). Returns the CSV path."""
     corpus = Path(corpus).resolve()
@@ -74,6 +76,7 @@ def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=Fal
         raise SystemExit(f"cmdbench: extra key(s) {', '.join(clash)} are cmdbench's own manifest fields; rename them")
     if cache not in (None, "cold", "warm"):
         raise SystemExit(f"cmdbench: cache {cache!r} is not None, \"cold\" or \"warm\"")
+    label_map.pick(labels)  # a wrong value stops here, not after the runs
     csv_path = Path(csv_path)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     scratch = Path(scratch or csv_path.parent / "cmdbench-work").resolve()
@@ -96,11 +99,11 @@ def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=Fal
             head.update(floor_n=fl["n"], true_floor_wall_ms=fl["wall_ms"], true_floor_cpu_ms=fl["cpu_ms"])
             log(f"cmdbench: launch floor ({fl['n']} x true): wall {fl['wall_ms']:.2f} ms, cpu {fl['cpu_ms']:.2f} ms")
         return _run(contenders, corpus, label, runs, csv_path, repo, scratch, first, env, head, files, log, sweep, static_kw, mon,
-                    cache)
+                    cache, labels)
 
 
 def _run(contenders, corpus, label, runs, csv_path, repo, scratch, first, env, head, files, log, sweep, static_kw, mon,
-         cache):
+         cache, labels):
     m_start = manifest.capture("start")
     static_kw["redact"] = {**(static_kw.get("redact") or {}), str(corpus): f"corpus:{label}"}
     # the caller's own manifest fields join the two cmdbench writes (archive_tool handoff 2026-10-31, item 1)
@@ -160,7 +163,7 @@ def _run(contenders, corpus, label, runs, csv_path, repo, scratch, first, env, h
         if mon:
             mon.stop()
         w.close()
-        manifest.write(csv_path, m_static, m_packages, m_start, manifest.capture("end"))
+        manifest.write(csv_path, m_static, m_packages, m_start, manifest.capture("end"), labels=labels)
         for f in scratch.glob("*.err"):
             f.unlink()
     return csv_path

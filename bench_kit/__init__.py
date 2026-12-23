@@ -30,7 +30,7 @@ import os
 import subprocess
 from pathlib import Path
 
-__version__ = "0.4.6"  # equal to VERSION, checked by a test (0.2.13 shipped "0.2.12": found by a consumer)
+__version__ = "0.4.7"  # equal to VERSION, checked by a test (0.2.13 shipped "0.2.12": found by a consumer)
 HOME = Path(__file__).resolve().parent.parent
 
 
@@ -46,6 +46,7 @@ API = {
                "FREE", "TIMED", "BUSY", "PLAN", "plan_main", "session_pid", "until_ts"),
     "manifest": ("static", "capture", "write", "redact_argv", "redact_pairs", "driver_state", "cpu_affinity", "probes_record",
                  "PROBE_NOTES", "owning_package", "packages_header", "compilers", "build_record", "diff"),
+    "labels": ("load", "text", "packages", "record", "pick"),
     "results": ("load", "aggregate", "valid", "Writer", "from_wide", "write_long", "FIELDS"),
     "compare": ("report", "verdict", "main", "compare", "judge", "load_side", "is_time", "selftest", "within",
                 "parse_tolerance", "tolerance_text", "parse_capture", "header_capture", "mwu_p", "u_counts", "p_text",
