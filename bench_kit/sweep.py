@@ -111,6 +111,7 @@ def parse_space(args):
     return space
 
 
+@clean.program
 def main(argv_=None):
     """Print every point's id and argv: a check of a space and its template before a run."""
     args = list(sys.argv[1:] if argv_ is None else argv_)
@@ -129,7 +130,7 @@ def main(argv_=None):
     space = parse_space(opts)
     for p in points(space):
         words, values = fill(template, env, p)
-        clean.say(f"{ident(p)}\t{' '.join([f'{k}={v}' for k, v in values.items()] + words)}")
+        clean.tell(f"{ident(p)}\t{' '.join([f'{k}={v}' for k, v in values.items()] + words)}")
     return 0
 
 

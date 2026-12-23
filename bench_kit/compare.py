@@ -82,24 +82,34 @@ MIN_N = 5
 CPU_PTS = 0.5  # idle CPU sits near 0 %: 5 % of it would flag any wobble
 P_MIN_N = 9    # the p column's n on both sides (Google Benchmark: 9+ repetitions)
 EXACT_N = 100   # the p column is exact up to this many runs a side; the work grows with their cube
+FISHER_N = 5000  # Fisher's test is in whole numbers up to this many runs a side
 FRAME_MIN = 0.01  # ms; no display is near it, and a value divided by far less is no number any more
 SHARE_P = 0.05  # a frame metric's shares flag under this Fisher p (D-110)
 Z90 = 1.2816     # the normal quantile of 90 % power (D-053)
 
 
-def load_side(paths):
+def load_side(paths, given=()):
     """(data, invalid, versions, {metric: unit}, deterministic metrics, tolerance metrics) - the last two from
     the CSV header lines `# deterministic: a, b` and `# tolerance: a=1e-10, b=0.5%`. Six values, frozen (D-020): the
-    `# frame:` header is read by `header_frame`."""
+    `# frame:` header is read by `header_frame`. `given`: the metrics the caller has a tolerance for, whatever the files say."""
     rows, det, tol = [], set(), {}
     for p in paths:
         header, r = results.load(p)
         rows += r
         det |= {m.strip() for m in header.get("deterministic", "").split(",") if m.strip()}
-        tol.update(parse_tolerance(header.get("tolerance", "")))
+        _agreed(tol, parse_tolerance(header.get("tolerance", "")), "tolerance", given)
     data, invalid, versions = results.aggregate(rows)
     units = {r["metric"]: r.get("unit", "") for r in rows if r.get("unit")}
     return data, invalid, versions, units, det, tol
+
+
+def _agreed(into, more, what, given=()):
+    """Bars from one more place added to those of another; two for one metric are an error: the last one would hold without a word.
+    Those the caller gave (`given`) are left out: the caller's word holds."""
+    for metric, bar in more.items():
+        if metric not in given and into.setdefault(metric, bar) != bar:
+            raise ValueError(f"{what} for {metric!r}: two bars, {into[metric]} and {bar}; only one can hold (`--{what}` says which)")
+    return into
 
 
 def parse_tolerance(spec):
@@ -119,7 +129,7 @@ def parse_tolerance(spec):
             kind, value = "abs", float(v)
         if kind not in ("abs", "rel") or not 0 <= value < math.inf:  # nan too: every comparison with it is false, so all passed
             raise ValueError(f"tolerance for {metric!r}: want a number or a percentage, got {v!r}")
-        out[metric] = (kind, value)
+        _agreed(out, {metric: (kind, value)}, "tolerance")
     return out
 
 
@@ -257,7 +267,7 @@ def parse_frame(spec):
             ms = 0.0
         if not FRAME_MIN <= ms < math.inf or not names:
             raise ValueError(f"frame {spec!r}: want `period_ms: metric, metric`")
-        out.update({m: ms for m in names})
+        _agreed(out, {m: ms for m in names}, "frame")
     return out
 
 
@@ -273,22 +283,35 @@ def frame_groups(values, period):
 
 def fisher_p(a1, a2, b1, b2):
     """Fisher's exact test of a 2x2 table [[a1, a2], [b1, b2]], two-sided: the probability of every table with the
-    same margins no likelier than this one (D-110). In whole numbers: each table's count is the one before times two
-    factors, so thousands of runs take milliseconds."""
+    same margins no likelier than this one (D-110). In whole numbers up to `FISHER_N` runs a side: each table's count is the one
+    before times two factors, and only the sums are kept. Above, the same sum in logarithms, right to seven digits: the numbers would
+    have as many digits as there are runs."""
     n1, c1, n = a1 + a2, a1 + b1, a1 + a2 + b1 + b2
     lo, hi = max(0, n1 + c1 - n), min(n1, c1)
-    ways = [math.comb(c1, lo) * math.comb(n - c1, n1 - lo)]
-    for k in range(lo, hi):
-        ways.append(ways[-1] * (c1 - k) * (n1 - k) // ((k + 1) * (n - c1 - n1 + k + 1)))
-    seen = ways[a1 - lo]
-    return sum(w for w in ways if w <= seen) / sum(ways)
+    if max(n1, n - n1) > FISHER_N:
+        lg = math.lgamma
+        log = lambda k: -(lg(k + 1) + lg(c1 - k + 1) + lg(n1 - k + 1) + lg(n - c1 - n1 + k + 1))  # noqa: E731
+        top, seen = log(min(hi, max(lo, (n1 + 1) * (c1 + 1) // (n + 2)))), log(a1)
+        part = total = 0.0
+        for k in range(lo, hi + 1):
+            this = log(k)
+            total += math.exp(this - top)
+            part += math.exp(this - top) if this <= seen + 1e-7 else 0.0
+        return part / total
+    seen = math.comb(c1, a1) * math.comb(n - c1, n1 - a1)
+    ways, part, total = math.comb(c1, lo) * math.comb(n - c1, n1 - lo), 0, 0
+    for k in range(lo, hi + 1):
+        total += ways
+        part += ways if ways <= seen else 0
+        ways = ways * (c1 - k) * (n1 - k) // ((k + 1) * (n - c1 - n1 + k + 1))
+    return part / total
 
 
-def header_frame(paths):
-    """The `# frame:` header lines of the CSVs, merged: {metric: period ms} (D-110)."""
+def header_frame(paths, given=()):
+    """The `# frame:` header lines of the CSVs, merged: {metric: period ms} (D-110), without those in `given`, the caller's own."""
     out = {}
     for p in paths:
-        out.update(parse_frame(results.load(p)[0].get("frame", "")))
+        _agreed(out, parse_frame(results.load(p)[0].get("frame", "")), "frame", given)
     return out
 
 
@@ -423,7 +446,9 @@ def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=N
     da, ua = a[0], (a[3] if len(a) > 3 else {})
     db, ub = b[0], (b[3] if len(b) > 3 else {})
     det = set(deterministic) | (a[4] if len(a) > 4 else set()) | (b[4] if len(b) > 4 else set())
-    tol = {**(a[5] if len(a) > 5 else {}), **(b[5] if len(b) > 5 else {}), **parse_tolerance(tolerance)}
+    given = parse_tolerance(tolerance)  # the caller's own word holds over what the files say, which have to agree on the rest
+    of = [side[5] if len(side) > 5 else {} for side in (a, b)]
+    tol = {**_agreed(_agreed({}, of[0], "tolerance", given), of[1], "tolerance", given), **given}
     cap_map = parse_capture(capture)
     frm, fits = parse_frame(frame), parse_fit(fit)
     # the capture time is the instrument's, the foreign cores the box's (D-026): shown, never flagged
@@ -588,7 +613,7 @@ def manifest_of(csv_path):
     stem = str(Path(csv_path).with_suffix(""))
     for p in [Path(stem + ".manifest.json")] + ([Path(stem[:-5] + ".manifest.json")] if stem.endswith(".long") else []):
         if p.exists():
-            doc = json.loads(p.read_text())
+            doc = clean.parsed(p.read_text())
             return clean.lined(doc) if isinstance(doc, dict) else None
     return None
 
@@ -619,7 +644,7 @@ def box_json_of(csv_path, levels=6):
     results under `<dest>/<consumer>/...`."""
     for d in list(Path(csv_path).resolve().parents)[:levels]:
         if (d / "out" / "box.json").is_file():
-            doc = json.loads((d / "out" / "box.json").read_text())
+            doc = clean.parsed((d / "out" / "box.json").read_text())
             return clean.lined(doc) if isinstance(doc, dict) else None
     return None
 
@@ -633,7 +658,8 @@ def build_of(paths, key=None):
         v = results.load(p)[0].get(key)
         if v and BUILD_ID.search(v):
             return v, f"# {key}:"
-    d = ((manifest_of(p) or {}).get("tested") or {}).get("describe")
+    tested = (manifest_of(p) or {}).get("tested")
+    d = tested.get("describe") if isinstance(tested, dict) else None
     if d and not str(d).startswith("?"):
         return d, "manifest tested.describe"
     d = (box_json_of(p) or {}).get("tested_describe")
@@ -723,9 +749,11 @@ def report(a_paths, b_paths, controls=(), skip=(), deterministic=(), informal=Fa
     cap = header_capture(list(a_paths) + list(b_paths))
     for c, deps in parse_capture(capture).items():
         cap.setdefault(c, set()).update(deps)
-    frm = {**header_frame(list(a_paths) + list(b_paths)), **parse_frame(frame)}
+    frm = parse_frame(frame)
+    frm = {**header_frame(list(a_paths) + list(b_paths), frm), **frm}
     fits = merge_fit(header_fit(list(a_paths) + list(b_paths)), fit)
-    a, b = load_side(a_paths), load_side(b_paths)
+    own = parse_tolerance(tolerance)
+    a, b = load_side(a_paths, own), load_side(b_paths, own)
     lines, inv, ctl, flagged, comparable = compare(a, b, controls, skip, deterministic, informal, tolerance, cap, frm, fits)
     status = "INFORMAL" if informal else ("FAIL" if flagged else ("PASS" if comparable else "NOT COMPARABLE"))
     out = [f"A: {clean.line(', '.join(Path(p).name for p in a_paths))}", f"B: {clean.line(', '.join(Path(p).name for p in b_paths))}",
@@ -760,7 +788,7 @@ def report(a_paths, b_paths, controls=(), skip=(), deterministic=(), informal=Fa
         out.append("two compilers: a difference may be the compiler's, not the code's")
     return {"status": status, "flagged": flagged, "comparable": comparable, "builds_differ": differ,
             "compilers_differ": comp_differ,
-            "text": "\n".join(out) + "\n"}
+            "text": clean.lines(out) + "\n"}
 
 
 @clean.verdict

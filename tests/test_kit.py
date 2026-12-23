@@ -22,7 +22,7 @@ from unittest import mock
 from pathlib import Path
 
 from bench_kit import chunks, compare, manifest, preflight, procfs, profiles, results, rig
-from bench_kit.probes import procstat
+from bench_kit.probes import procstat, window
 from tests import common
 from tests.common import MARKS, REPO, tmpdir
 
@@ -2846,6 +2846,148 @@ class VkLayers(unittest.TestCase):
         self.assertEqual(loaded(env), set())
         if not loaded(bare):
             self.skipTest("no layer here loads without its enable variable: the first half proved nothing new")
+
+
+class DeadSway(unittest.TestCase):
+    """A sway that is gone is an error, not "no window": a rig stopped from outside read as a program that shows nothing (T-188)."""
+
+    def answer(self, out, rc=0, err=""):
+        d = tmpdir()
+        self.addCleanup(shutil.rmtree, d)
+        (d / "out").write_text(out)
+        (d / "swaymsg").write_text(f"#!/bin/sh\ncat '{d}/out'\necho '{err}' >&2\nexit {rc}\n")
+        (d / "swaymsg").chmod(0o755)
+        return {"PATH": f"{d}:{os.environ['PATH']}"}
+
+    def test_no_answer_raises(self):
+        for env in (self.answer("", 1, "Unable to connect to /gone.sock"), self.answer(""), self.answer('{"nodes": ['), self.answer("[]"), self.answer("{}")):
+            for ask in (lambda: window.find(1, env), lambda: window.windows(env), lambda: window.focused_pid(env),
+                        lambda: window.wait_window(1, 5, env)):
+                with self.assertRaises(window.NoAnswer):
+                    ask()
+        with self.assertRaisesRegex(window.NoAnswer, r"swaymsg exit 1\): .*Unable to connect to /gone.sock"):
+            window.tree(self.answer("", 1, "Unable to connect to /gone.sock"))
+
+    def test_an_empty_screen_is_an_answer(self):
+        env = self.answer('{"type": "root", "nodes": [], "floating_nodes": []}')
+        self.assertEqual((window.find(1, env), window.windows(env), window.focused_pid(env), window.wait_window(1, 0.05, env)), (None, [], None, None))
+
+
+class SameName(unittest.TestCase):
+    """Two runs with one rig name: on 2026-12-23 a try of ours took a sibling's live rig for a leftover and killed what it measured."""
+    NAME = "kittest-same"
+    DRIVER = """import sys
+sys.path.insert(0, sys.argv[1])
+from bench_kit import rig
+r = rig.Rig("kittest-same", sys.argv[2], force=True)
+try:
+    r.up(dbus=True, audio=False, gui=False)
+    print("up", flush=True)
+    sys.stdin.read()
+finally:
+    if sys.argv[3] == "down":
+        r.down()
+"""
+
+    def setUp(self):
+        self.d = tmpdir()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.addCleanup(lambda: rig.Rig(self.NAME, self.d / "a").down(quiet=True))
+
+    def driver(self, scratch, end="down"):
+        """A bench of its own process that has brought the rig up; it ends when its input is closed."""
+        p = subprocess.Popen([sys.executable, "-I", "-c", self.DRIVER, str(REPO), str(self.d / scratch), end], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: (p.stdin.close(), p.wait(20), p.stdout.close()))
+        while (line := p.stdout.readline()) and line != "up\n":
+            pass
+        self.assertEqual(line, "up\n")
+        return p
+
+    def second(self, scratch):
+        return rig.Rig(self.NAME, self.d / scratch, force=True)
+
+    def refused(self, r, why):
+        before = sorted(r.our_pids())
+        self.assertTrue(before)
+        with self.assertRaisesRegex(SystemExit, f"kittest-same is up for another run .*{why}"):
+            r.up(dbus=True, audio=False, gui=False)
+        self.assertEqual((r.down(), sorted(r.our_pids())), (0, before))  # a `finally: down()` after the refusal
+
+    def test_a_live_rig_is_left_alone(self):
+        first = self.driver("a")
+        self.refused(self.second("b"), f"pid {first.pid} ")
+        self.refused(self.second("a"), f"pid {first.pid} ")  # the same scratch: the same bench started twice
+        b, again = self.second("b"), self.second("a")
+        have = sorted(b.our_pids())
+        self.assertEqual((b.down(), again.down(quiet=True), sorted(b.our_pids())), (0, 0, have))  # a `down` before any `up`
+        self.assertEqual(b.env_for("x")["XDG_RUNTIME_DIR"], str(b.scratch / "no-runtime-dir"))
+        first.stdin.close()
+        self.assertEqual((first.wait(20), b.our_pids()), (0, []))
+        b.up(dbus=True, audio=False, gui=False)
+        self.assertEqual(b.env_for("x")["XDG_RUNTIME_DIR"], str(b.rt))
+        self.assertEqual(b.down(quiet=True), 0)
+
+    def test_what_a_dead_run_left_is_cleared(self):
+        first = self.driver("a", "leave")
+        first.stdin.close()
+        first.wait(20)
+        b = self.second("b")
+        left = b.our_pids()
+        self.assertTrue(left)
+        b.up(dbus=True, audio=False, gui=False)
+        self.assertFalse(set(left) & set(b.our_pids()))
+        self.assertEqual(b.down(quiet=True), 0)
+
+    def test_a_rig_from_the_command_line_stays(self):
+        cli = lambda cmd, scratch: subprocess.run([sys.executable, "-I", str(REPO / "tools/rig.py"), cmd, "--project", self.NAME, "--scratch", str(self.d / scratch),  # noqa: E731
+                                                   "--force"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(cli("up", "a").returncode, 0)
+        self.refused(self.second("b"), "by `rig.py up`")
+        self.assertNotEqual(cli("up", "b").returncode, 0)
+        self.assertEqual((cli("down", "b").returncode, bool(self.second("b").our_pids())), (0, True))
+        a = self.second("a")
+        have = sorted(a.our_pids())
+        a.up(dbus=True, audio=False, gui=False)  # a bench joins the rig of its own scratch
+        self.assertEqual(sorted(a.our_pids()), have)
+        self.assertEqual((cli("down", "a").returncode, a.our_pids()), (0, []))
+
+    def test_by_hand_a_live_run_can_be_ended(self):
+        self.driver("a", "leave")
+        a = self.second("a")
+        self.assertTrue(a.our_pids())
+        r = subprocess.run([sys.executable, "-I", str(REPO / "tools/rig.py"), "down", "--project", self.NAME, "--scratch", str(self.d / "a")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, a.our_pids()), (0, []))
+
+    def test_who_joins_a_rig_nobody_holds_holds_it(self):
+        first = self.driver("a", "leave")
+        first.stdin.close()
+        first.wait(20)
+        joined = self.driver("a", "leave")  # the same bench again: it takes the daemons over
+        self.refused(self.second("b"), f"pid {joined.pid} ")
+        self.refused(self.second("a"), f"pid {joined.pid} ")
+
+    def test_two_starts_in_one_moment(self):
+        b, others, real = self.second("b"), [], rig.loadcheck.refuse_above
+
+        def meanwhile(*args):  # b has looked for another run, and is not up yet
+            others.append(self.driver("a"))
+            return real(*args)
+        with mock.patch.object(rig.loadcheck, "refuse_above", meanwhile):
+            with self.assertRaisesRegex(SystemExit, "kittest-same is up for another run .*pid [0-9]+ "):
+                b.up(dbus=True, audio=False, gui=False)
+        have = b.our_pids()
+        self.assertEqual((len(others), b.down(), bool(have), b.our_pids()), (1, 0, True, have))
+
+    def test_a_child_joins_its_parents_rig(self):
+        a = self.second("a")
+        a.up(dbus=True, audio=False, gui=False)
+        have = sorted(a.our_pids())
+        child = self.driver("a", "leave")
+        child.stdin.close()
+        self.assertEqual((child.wait(20), sorted(a.our_pids())), (0, have))
+        self.assertEqual(a.down(quiet=True), 0)
 
 
 class Isolation(unittest.TestCase):

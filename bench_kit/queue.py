@@ -43,12 +43,12 @@ none where the machine has no render node); the step's `end` line and `summary.j
 step with `always = true` still runs after a stop, at once (no quiet wait), and a further signal stops it as any
 other. Exit: 0 every step exited 0, 1 otherwise, 2 a bad queue file.
 """
-import argparse
 import datetime
 import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -66,10 +66,10 @@ QUEUE_KEYS, QUIET_KEYS = {"name", "log"}, {"cores", "wait_min"}
 STEP_KEYS = {"name", "dir", "argv", "quiet", "outputs", "always", "requires", "minutes"}  # requires: `fleet preflight` (T-083)
 QUIET_OPTIONAL = {"load1"}  # T-094
 QUEUE_OPTIONAL = {"alongside", "serves", "redact", "soft_at", "stop_at"}
-HHMM = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+HHMM = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]\Z")
 WINDOW_MAX_H = 18  # a limit further ahead than any night is one that has just passed: refused, never taken as tomorrow's
 STOP_STEP_S = 60  # a step stopped at `stop_at` gets this long after SIGTERM before SIGKILL (D-037)
-SERVES = re.compile(r"^[a-z0-9_]+:B-[1-9][0-9]*$")  # an asker's benchmark id (D-086; the kit has none of its own)
+SERVES = re.compile(r"^[a-z0-9_]+:B-[1-9][0-9]*\Z")  # an asker's benchmark id (D-086; the kit has none of its own)
 STOP_S = 5  # an alongside command gets this long after SIGTERM before SIGKILL
 
 
@@ -83,7 +83,7 @@ def load(path):
     """The queue file, checked strictly: {name, log, file, alongside, steps: [{name, dir, argv, quiet, outputs, always,
     requires}]}."""
     path = Path(path).resolve()
-    doc = tomllib.loads(path.read_text())
+    doc = clean.parsed(path.read_text(), tomllib.loads)
     if set(doc) - {"queue", "step"}:
         raise ValueError(f"queue: unknown top-level keys {sorted(set(doc) - {'queue', 'step'})} (want [queue], [[step]])")
     q = doc.get("queue")
@@ -103,7 +103,11 @@ def load(path):
         if k in q and not (isinstance(q[k], str) and HHMM.match(q[k])):
             raise ValueError(f"queue: [queue] {k} = {q[k]!r}: want a time of day, \"HH:MM\"")
     steps, seen = [], set()
+    if not isinstance(doc.get("step") or [], list) or not isinstance(q["log"], str):
+        raise ValueError("queue: want [[step]] tables, and [queue] log as a path in quotes")
     for s in doc.get("step") or []:
+        if not isinstance(s, dict) or not isinstance(s.get("dir", ""), str):
+            raise ValueError(f"queue: a step is a table with its dir as a path in quotes, not {s!r}")
         if set(s) - STEP_KEYS or not {"name", "dir", "argv"} <= set(s):
             raise ValueError(f"queue: a step has keys {sorted(s)}; needs name, dir, argv, optional quiet, outputs, always, "
                              "requires, minutes")
@@ -306,7 +310,8 @@ def _stop(p):
 
 def run(q):
     """Run the steps in series; returns the exit code. Writes series.log, <step>.log, pids and summary.json, for this user's eyes
-    only: a step's log is cleaned when it ends and not before. They name a step's program, never its arguments."""
+    only: a step's log is cleaned when it ends and not before, and once more at the end of the series when it grew. They name a
+    step's program, never its arguments."""
     logd = q["log"]
     if why := ownership.made(logd, 0o700):
         raise SystemExit(f"queue: the log directory {why}")
@@ -315,7 +320,16 @@ def run(q):
 
     def line(msg):
         with open(logd / "series.log", "a", opener=ownership.closed) as fh:
-            fh.write(f"{stamp()} {clean.text(msg, pp)}\n")
+            fh.write(f"{stamp()} {clean.line(clean.text(msg, pp))}\n")
+
+    cleaned = {}  # {a step's log: its size and time when it was cleaned}
+
+    def tidy(path):
+        now = path.stat()
+        if cleaned.get(path) != (now.st_size, now.st_mtime_ns):
+            clean.file(path, pp)
+            now = path.stat()
+            cleaned[path] = (now.st_size, now.st_mtime_ns)
 
     line(f"series start: queue {q['name']} ({q['file']}), {len(q['steps'])} steps"
          + (f", serves {', '.join(q['serves'])}" if q["serves"] else ""))
@@ -409,7 +423,7 @@ def run(q):
                         rec["alongside"] = {"file": f"{s['name']}.alongside", "rc": _stop(side)}
                     for name in (f"{s['name']}.log", f"{s['name']}.alongside", f"{s['name']}.alongside.err"):
                         if (logd / name).is_file():
-                            clean.file(logd / name, pp)
+                            tidy(logd / name)
                     mon.stop()
                     if gm:
                         gm.stop()
@@ -433,47 +447,51 @@ def run(q):
         for sig, h in old.items():
             signal.signal(sig, h)
         summary["ended"] = stamp()
+        for path in list(cleaned):  # a program that a step left running wrote into its log since
+            if path.is_file():
+                tidy(path)
         ownership.write_new(logd / "summary.json", json.dumps(clean.doc(summary, pp), indent=1) + "\n", opener=ownership.closed)
         line("series end")
     rcs = [r["rc"] for r in summary["steps"]]
     return 0 if all(rc == 0 for rc in rcs) else 1
 
 
+@clean.program
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="several benches in series from one file (D-023)")
+    ap = clean.Parser(description="several benches in series from one file (D-023)")
     ap.add_argument("queue")
     ap.add_argument("--dry-run", action="store_true", help="check the file and print the steps; run nothing")
     a = ap.parse_args(argv)
     try:
         q = load(a.queue)
     except (ValueError, OSError, tomllib.TOMLDecodeError) as e:
-        clean.say(e, file=sys.stderr)
+        clean.tell(e, file=sys.stderr)
         return 2
     bad = problems(q)
     for s in q["steps"]:
         quiet = (f"  [quiet: under {s['quiet']['cores']} cores"
                  + (f" and load1 {s['quiet']['load1']}" if "load1" in (s["quiet"] or {}) else "")
                  + f", up to {s['quiet']['wait_min']} min]" if s["quiet"] else "")
-        clean.say(f"{s['name']}: (cd {s['dir']} && {' '.join(s['argv'])}){quiet}" + ("  [always]" if s["always"] else ""))
+        clean.tell(f"{s['name']}: (cd {shlex.quote(str(s['dir']))} && {shlex.join(s['argv'])}){quiet}" + ("  [always]" if s["always"] else ""))
     if q["alongside"]:
-        clean.say(f"alongside every step: {' '.join(q['alongside'])}")
+        clean.tell(f"alongside every step: {shlex.join(q['alongside'])}")
     if q["serves"]:
-        clean.say(f"serves: {', '.join(q['serves'])}")
+        clean.tell(f"serves: {', '.join(q['serves'])}")
     try:
         soft, stop = window(q)
         if soft or stop:
-            clean.say(f"window, if started now: {window_text(q, soft, stop)}")
+            clean.tell(f"window, if started now: {window_text(q, soft, stop)}")
     except ValueError as e:  # refuses a start; a dry run hours before the night only says it
-        clean.say(e, file=sys.stderr)
+        clean.tell(e, file=sys.stderr)
         if not a.dry_run:
             return 2
     for b in bad:
-        clean.say(f"problem: {b}", file=sys.stderr)
+        clean.tell(f"problem: {b}", file=sys.stderr)
     for w in warnings(q):
-        clean.say(f"warning: {w}", file=sys.stderr)
+        clean.tell(f"warning: {w}", file=sys.stderr)
     if bad:
         return 2
     if a.dry_run:
-        clean.say(f"log: {q['log']}")
+        clean.tell(f"log: {q['log']}")
         return 0
     return run(q)

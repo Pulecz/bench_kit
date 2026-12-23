@@ -8,11 +8,16 @@
 """
 import contextlib
 import glob
-import json
 import os
 import subprocess
 import time
 from pathlib import Path
+
+from .. import clean
+
+
+class NoAnswer(RuntimeError):
+    """sway did not say what windows there are: it is gone, or not where `env` points. Never the same as "no window"."""
 
 
 def swaymsg(*args, env=None):
@@ -20,7 +25,15 @@ def swaymsg(*args, env=None):
 
 
 def tree(env=None):
-    return json.loads(swaymsg("-t", "get_tree", env=env) or "{}")
+    """sway's whole tree; NoAnswer when there is none to read (T-188: a sway that was stopped read as "no window")."""
+    r = subprocess.run(["swaymsg", "-r", "-t", "get_tree"], capture_output=True, text=True, errors="replace", env=env, timeout=10)
+    try:
+        got = clean.parsed(r.stdout)
+    except ValueError:
+        got = None
+    if r.returncode or not isinstance(got, dict) or "nodes" not in got:
+        raise NoAnswer(f"window: sway gives no tree (swaymsg exit {r.returncode}): {clean.line(r.stderr.strip()[-200:]) or 'it said nothing'}")
+    return got
 
 
 def windows(env=None):
@@ -98,13 +111,13 @@ def no_titlebar(env=None, back=None, log=print):
     it. A signal that ends the process without an exception (SIGTERM unless the bench turns it into one, SIGKILL) skips
     the end: the line logged first is the command to run then."""
     if back is None:
-        v = json.loads(swaymsg("-t", "get_version", env=env) or "{}")
+        v = clean.parsed(swaymsg("-t", "get_version", env=env) or "{}")
         if not v.get("loaded_config_file_name"):
             raise RuntimeError("window.no_titlebar: sway does not answer, or names no config file")
         back = config_border(v["loaded_config_file_name"]) or "normal"
 
     def put(value):
-        got = json.loads(swaymsg("default_border", *value.split(), env=env) or "[]")
+        got = clean.parsed(swaymsg("default_border", *value.split(), env=env) or "[]")
         if not got or not all(x.get("success") for x in got):
             raise RuntimeError(f"swaymsg default_border {value} failed: {got}; run it by hand: swaymsg default_border {back}")
     log(f"window: sway default_border none; at the end, or by hand after a kill: swaymsg default_border {back}")

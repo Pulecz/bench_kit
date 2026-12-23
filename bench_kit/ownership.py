@@ -17,10 +17,10 @@ NOBODY = 65534  # how a container shows the owner of a directory from outside it
 def _alone(gid):
     """A group with no member but this user, or root's own: where every user has a group of its own, new directories are open to
     it. Members stand in two places, the group's list and each user's first group."""
-    me = pwd.getpwuid(os.getuid()).pw_name
     try:
         g = grp.getgrgid(gid)
-    except KeyError:
+        me = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:  # a group or a user without a name, as in some containers: nobody can say who else is in it
         return False
     owner = "root" if gid == 0 else me
     return g.gr_name == owner and not set(g.gr_mem) - {owner, me} and not any(u.pw_gid == gid and u.pw_uid != 0 and u.pw_name != me
@@ -54,15 +54,33 @@ def mine(path, closed=False):
 
 
 def way_in(path):
-    """The first directory above `path` that another user could swap, or None: one that belongs to neither this user nor
-    root, or one that others can write to and that is not sticky. The path as given is walked, and the one its links lead to."""
-    given = Path(os.path.abspath(path))
-    for p in dict.fromkeys((*given.parents, *given.resolve().parents)):
-        st = os.lstat(p)
+    """The first place on the way to `path` that another user could swap, or None: a directory or a link that belongs to neither
+    this user nor root, or a directory that others can write to and that is not sticky. The way is walked as the kernel walks it, one
+    name after the other and through every link, so a link that leads to a link is seen in between. What is not there yet ends it."""
+    names, at, links = list(reversed(Path(os.getcwd(), path).parts[1:])), Path("/"), 0
+    while names:
+        st, name = os.lstat(at), names.pop()
+        if st.st_uid not in (0, os.getuid(), NOBODY) or name != ".." and not st.st_mode & stat.S_ISVTX and _open(at, st):
+            return at
+        if name == "..":  # no name to swap in there
+            at = at.parent
+            continue
+        entry = at / name
+        try:
+            st = os.lstat(entry)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISLNK(st.st_mode):
+            at = entry
+            continue
         if st.st_uid not in (0, os.getuid(), NOBODY):
-            return p
-        if stat.S_ISDIR(st.st_mode) and not st.st_mode & stat.S_ISVTX and _open(p, st):
-            return p
+            return entry
+        links += 1
+        if links > 40:  # the kernel's own limit
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+        to = Path(os.readlink(entry))
+        at = Path("/") if to.is_absolute() else at
+        names += reversed(to.parts[1:] if to.is_absolute() else to.parts)
     return None
 
 
@@ -78,13 +96,21 @@ def refusal(path, link=False):
     return f"{path} lies under {above}, which another user can change" if above else None
 
 
-def made(path, mode=0o777):
-    """`refusal` for a directory the kit works in, made first when it is missing. This user's own link may lead to it; somebody
-    else's is refused before anything is made where it leads."""
+def made(path, mode=0o777, link=True):
+    """`refusal` for a directory the kit works in, made first when it is missing. The way there is asked about before each directory is
+    made, so nothing is left where somebody else's link leads. `link`: this user's own link may stand in its place."""
     if os.path.islink(path) and os.lstat(path).st_uid != os.getuid():
         return f"{path} is another user's link"
-    Path(os.path.realpath(path)).mkdir(mode=mode, parents=True, exist_ok=True)
-    return refusal(path, link=True)
+    real = Path(os.path.realpath(path) if link else os.path.abspath(path))
+    for p in (path, *reversed([p for p in (real, *real.parents) if not os.path.lexists(p)])):
+        if above := way_in(p):
+            return f"{path} lies under {above}, which another user can change"
+        if p is not path:
+            try:
+                os.mkdir(p, mode if p == real else 0o777)
+            except FileExistsError:  # somebody was faster: the next look says who
+                pass
+    return refusal(path, link=link)
 
 
 def closed(path, flags):

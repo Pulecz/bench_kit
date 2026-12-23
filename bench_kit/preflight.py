@@ -76,9 +76,8 @@ def running(names):
 
 
 def output_state(name):
-    import json
     try:
-        outs = json.loads(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True, timeout=5).stdout)
+        outs = clean.parsed(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True, timeout=5).stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return next((o for o in outs if o.get("name") == name), None)
@@ -166,4 +165,4 @@ def passed(rows):
 
 def report(rows, out=clean.say):
     for r in rows:
-        out(f"  {'ok  ' if r.ok else ('FAIL' if r.level == 'fail' else 'warn')}  {r.msg}" + ("" if r.ok or not r.fix else f"   -> {r.fix}"))
+        out(clean.line(f"  {'ok  ' if r.ok else ('FAIL' if r.level == 'fail' else 'warn')}  {r.msg}" + ("" if r.ok or not r.fix else f"   -> {r.fix}")))

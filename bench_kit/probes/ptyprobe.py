@@ -22,7 +22,9 @@ D-105) and its exit is waited on a pidfd (`wait_exit`, `close`; pittacium's hand
 string (kew's sixel cover) is dropped before pyte, never drawn as text; `dcs_strings` counts them (D-107). A check
 reads a per-row cache rebuilt only for the rows pyte changed, so it never holds the GIL long enough to delay the
 reader's stamps (D-108, spike S19). The child's `TERM` is `TERM` whatever the caller's environment holds (D-111).
-The screen scrolls on `CSI Pn S` / `CSI Pn T` inside its margins (D-117). Every escape code is brought into the form pyte reads
+Keys and answers leave in one order, and nobody waits for the program to read them (journal 0244): the reader hands over what the
+terminal did not take at once. A program that leaves its answers unread ends the screen with an error, and a wait that runs out
+while keys lie unread says so. The screen scrolls on `CSI Pn S` / `CSI Pn T` inside its margins (D-117). Every escape code is brought into the form pyte reads
 before pyte sees it, and one that pyte does not know is dropped whole, as a terminal without it does: pyte would draw its
 tail as text (bubbletea v2's kitty keyboard, D-117; a colour with colons, an image in `ESC _`, journal 0242) or stop on it.
 """
@@ -71,6 +73,7 @@ REPLIES = [
 ]
 
 
+UNREAD_MAX = 1 << 16  # bytes of answers the program leaves unread, on top of the 14 to 21 KB the kernel holds (measured)
 PR_SET_PDEATHSIG = 1  # <linux/prctl.h>
 try:
     _PRCTL = ctypes.CDLL(None, use_errno=True).prctl  # resolved here, never in the forked child (D-105)
@@ -417,6 +420,8 @@ class PtyProbe:
         self.stream = _Stream(self.screen)
         self.row_cache = _Rows(self.screen)
         self.chunks, self.queued, self.room = queue.Queue(), 0, threading.Condition()  # `queued`: the bytes in `chunks`
+        self.unsent, self.answers, self.sending = bytearray(), 0, threading.Lock()  # what the terminal did not take yet
+        self.wake = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)  # tells the reader that there is something to hand over
         self.done = False  # `close` gives the terminal back: the reader takes nothing more from it
         self.lock = threading.RLock()  # reentrant: a caller may hold it around has() or lines_with(), which take it
         self.changed = threading.Condition(self.lock)
@@ -439,6 +444,7 @@ class PtyProbe:
             finally:
                 os._exit(127)
         self.pid, self.fd = pid, fd
+        os.set_blocking(fd, False)  # a full terminal is no reason to stop reading it
         self.pidfd = os.pidfd_open(pid)  # readable once the child exits: wait_exit and close wait on it
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * 10, rows * 20))
         self.alive = True
@@ -464,13 +470,19 @@ class PtyProbe:
                 with self.room:
                     self.room.wait_for(lambda: self.queued <= QUEUE_MAX or self.error, 0.2)
                 continue
-            r, _, _ = select.select([self.fd], [], [], 0.2 if self.alive else 0)
-            if not r:
-                if self.alive:
+            r, w, _ = select.select([self.fd, self.wake], [self.fd] if self.unsent else [], [], 0.2 if self.alive else 0)
+            if self.wake in r:
+                os.eventfd_read(self.wake)
+            if w:
+                self._hand_over()
+            if self.fd not in r:
+                if self.alive or r or w:
                     continue
                 break
             try:
                 data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                continue
             except OSError:  # EIO: the child closed the pty
                 break
             if not data:
@@ -487,9 +499,9 @@ class PtyProbe:
             scan = tail + data
             found = sorted((m.start(), m.end(), reply, m) for rx, reply in REPLIES
                            for m in rx.finditer(scan) if m.end() > len(tail))
-            for _start, _end, reply, m in found:
+            for _start, _end, reply, m in found if not self.error else ():
                 try:
-                    os.write(self.fd, reply(m, self.screen))
+                    self._put(reply(m, self.screen), answer=True)
                 except OSError:
                     pass
             tail = scan[-16:]
@@ -499,6 +511,38 @@ class PtyProbe:
                 self.queued += len(data)
             self.chunks.put((at, data))
         self.chunks.put(None)
+
+    def _put(self, data, answer=False):
+        """Bytes for the program: into the terminal at once, or behind those that wait already."""
+        with self.sending:
+            n = 0
+            if not self.unsent:
+                try:
+                    n = os.write(self.fd, data)
+                except BlockingIOError:
+                    pass
+            if n == len(data):
+                return
+            self.unsent += data[n:]
+            self.answers += (len(data) - n) * answer
+            deaf = self.answers > UNREAD_MAX
+        if deaf:
+            with self.changed:
+                self.error = self.error or f"the program does not read its input: {self.answers} bytes of answers wait (at byte {self.bytes_in})"
+                self.changed.notify_all()
+        elif threading.current_thread() is not self.reader:
+            os.eventfd_write(self.wake, 1)
+
+    def _hand_over(self):
+        """The reader's part: as much of what waits as the terminal takes now."""
+        with self.sending:
+            try:
+                del self.unsent[:os.write(self.fd, self.unsent[:4096])]
+            except BlockingIOError:
+                return
+            except OSError:  # the program is gone
+                self.unsent.clear()
+            self.answers = min(self.answers, len(self.unsent))
 
     def _render(self):
         while True:
@@ -548,7 +592,8 @@ class PtyProbe:
 
     def wait(self, pred, timeout, after=0):
         """The stamp of the first chunk (arriving after `after` ns) after which pred(screen) holds;
-        None on timeout or when the program exits. Raises RenderError once the renderer stopped on an error."""
+        None on timeout or when the program exits. Raises RenderError once the renderer stopped on an error, and for a timeout
+        while more waits for the program than the terminal holds: what was typed never reached it."""
         end = time.monotonic() + timeout
         with self.changed:
             while True:
@@ -556,6 +601,8 @@ class PtyProbe:
                 if self.last_stamp >= after and pred(self):
                     return self.last_stamp
                 left = end - time.monotonic()
+                if left <= 0 and self.unsent:
+                    raise RenderError(f"ptyprobe: nothing came within {timeout:g} s, and the program does not read its input: {len(self.unsent)} bytes wait")
                 if left <= 0 or not self.alive:
                     return None
                 self.changed.wait(left)
@@ -611,9 +658,10 @@ class PtyProbe:
         return True
 
     def send(self, keys):
-        """Write keys; returns the stamp just before the write (the start of a key -> screen time)."""
+        """Write keys, text or bytes; returns the stamp just before the write (the start of a key -> screen time). It does not wait
+        for the program: what the terminal has no room for follows as the program reads."""
         at = time.monotonic_ns()
-        os.write(self.fd, keys.encode() if isinstance(keys, str) else keys)
+        self._put(keys.encode() if isinstance(keys, str) else bytes(keys))
         return at
 
     def resize(self, rows, cols):
@@ -648,7 +696,7 @@ class PtyProbe:
             if th is not threading.current_thread():
                 th.join(1.0)
         self.done = True
-        for fd in (self.fd, self.pidfd):
+        for fd in (self.fd, self.pidfd, self.wake):
             try:
                 os.close(fd)
             except OSError:

@@ -68,7 +68,7 @@ def _ours(dest, name):
     """True when `dest/name` was made by the kit: its record says so, or it carries 0.2.48's marker."""
     record = Path(dest) / f"{name}.json"
     try:
-        made = json.loads(record.read_text()).get("made_by") == MADE_BY
+        made = clean.parsed(record.read_text()).get("made_by") == MADE_BY
     except (OSError, ValueError, AttributeError):
         made = False
     return made or (Path(dest) / name / MARK).is_file()
@@ -86,9 +86,7 @@ def build(dest, name, spec, out=clean.say):
     for source, _a, _b in spec.values():
         if not Path(source).is_dir():
             raise SystemExit(f"corpus: {source} is missing on this host")
-    if not os.path.lexists(dest):
-        dest.mkdir(mode=0o755, parents=True)
-    if why := ownership.refusal(dest):
+    if why := ownership.made(dest, 0o755, link=False):
         raise SystemExit(f"corpus: {why}")
     if root.is_symlink():
         raise SystemExit(f"corpus: {root} is a link; refusing to build through it")
@@ -116,5 +114,5 @@ def build(dest, name, spec, out=clean.say):
             "skipped_unreadable": unreadable, "order_sha256": order(root),
             "sources": {label: f"<source:{label}>" for label in spec}}  # by label, never the path (C-19)
     ownership.write_new(record, json.dumps(info, indent=1) + "\n")
-    out(f"{name} {total} {count}" + (f" (skipped {unreadable} unreadable)" if unreadable else ""))
+    out(clean.line(name) + f" {total} {count}" + (f" (skipped {unreadable} unreadable)" if unreadable else ""))
     return info

@@ -32,12 +32,13 @@ zwlr_virtual_pointer_v1. The keymap travels as a memfd over SCM_RIGHTS.
 
 import array
 import contextlib
-import json
 import os
 import socket
 import struct
 import subprocess
 import time
+
+from . import clean
 
 # Linux evdev key codes (linux/input-event-codes.h) under X keysym names, as the benches name keys.
 CODES = {"Escape": 1, "minus": 12, "equal": 13, "BackSpace": 14, "Tab": 15, "bracketleft": 26,
@@ -83,7 +84,7 @@ def standard_keymap(layout="us"):
 def layout_size(env):
     """(width, height) of the output layout: the union of the active outputs' rects (`swaymsg -t get_outputs`)."""
     r = subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], env=env, capture_output=True, text=True, timeout=10)
-    rects = [o["rect"] for o in json.loads(r.stdout or "[]") if o.get("active")] if r.returncode == 0 else []
+    rects = [o["rect"] for o in clean.parsed(r.stdout or "[]") if o.get("active")] if r.returncode == 0 else []
     if not rects:
         raise WaylandError(f"no active output from swaymsg -t get_outputs: {r.stderr.strip()}")
     return max(x["x"] + x["width"] for x in rects), max(x["y"] + x["height"] for x in rects)

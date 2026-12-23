@@ -38,7 +38,6 @@ the moment a frame comes (T-116). It only reads the socket and asks for the next
 this side turns them into gray and hands the buffer back. The time inside the compositor's event is not used: it lies up to
 32 ms before the frame under load (D-095). Needs numpy, sway and `swaymsg`.
 """
-import json
 import mmap
 import os
 import select
@@ -50,6 +49,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import clean
 from .. import wayland as wl
 from .region import ROOM, let_go
 
@@ -69,7 +69,7 @@ def place(region, env=None):
     r = subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True, env=env, timeout=5)
     if r.returncode != 0:
         raise ValueError(f"frames: sway does not answer: {r.stderr.strip()}")
-    return _place(region, json.loads(r.stdout))
+    return _place(region, clean.parsed(r.stdout))
 
 
 def _place(region, outs):

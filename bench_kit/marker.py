@@ -22,7 +22,6 @@ and an optional ETA and cpu list.
 - A mark held by the caller or one of its ancestors is never waited on (a queue's steps run inside the queue's
   mark), and neither is one of the caller's own project when it names one (a chunk run and its own rig).
 """
-import argparse
 import json
 import os
 import re
@@ -51,8 +50,7 @@ def mark_dir():
         if not run.is_dir():
             raise SystemExit(f"marker: {run} does not exist (no user runtime dir); set BENCH_KIT_MARK_DIR")
         d = run / "bench_kit"
-    d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if why := ownership.refusal(d):
+    if why := ownership.made(d, 0o700, link=False):
         raise SystemExit(f"marker: {why}")
     return d
 
@@ -163,7 +161,7 @@ def live(project=None, stale=None):
     out = []
     for p in sorted(mark_dir().glob("*.json")):
         try:
-            doc = json.loads(p.read_text())
+            doc = clean.parsed(p.read_text())
         except (OSError, ValueError):
             doc = None
         if not isinstance(doc, dict) or not KEYS <= set(doc):
@@ -191,9 +189,10 @@ def status(marks):
     return TIMED if "timed" in kinds else PLAN if "plan" in kinds else BUSY if marks else FREE
 
 
+@clean.program
 def plan_main(argv):
     """`marker.py plan --start WHAT [--until HH:MM]` / `plan --end`: a session's bench plan (D-034)."""
-    ap = argparse.ArgumentParser(prog="marker.py plan", description="a bench plan held between its runs (D-034)")
+    ap = clean.Parser(prog="marker.py plan", description="a bench plan held between its runs (D-034)")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--start", metavar="WHAT", help="what the plan runs, for the other sessions")
     g.add_argument("--end", action="store_true", help="drop this session's plan mark")
@@ -204,30 +203,31 @@ def plan_main(argv):
     path = mark_dir() / f"plan-{a.project}-{holder}.json"
     if a.end:
         if not path.exists():
-            clean.say(f"no plan mark of {a.project} held by pid {holder}")
+            clean.tell(f"no plan mark of {a.project} held by pid {holder}")
             return 1
         drop(path)
-        clean.say(f"plan ended: {a.project}")
+        clean.tell(f"plan ended: {a.project}")
         return 0
     until = until_ts(a.until) if a.until else time.time() + PLAN_HOURS * 3600
     put("plan", a.project, a.start, pid=holder, name=path.stem, until=until)
-    clean.say(f"plan on: {a.project}, held by pid {holder} until {time.strftime('%H:%M', time.localtime(until))}: {a.start}")
+    clean.tell(f"plan on: {a.project}, held by pid {holder} until {time.strftime('%H:%M', time.localtime(until))}: {a.start}")
     return 0
 
 
+@clean.program
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["plan"]:
         return plan_main(argv[1:])
-    ap = argparse.ArgumentParser(description="the live bench_kit marks: what holds the machine now (D-022)")
+    ap = clean.Parser(description="the live bench_kit marks: what holds the machine now (D-022)")
     ap.add_argument("--project", help="leave this project's own marks out")
     a = ap.parse_args(argv)
     gone = []
     marks = live(a.project, gone)
     for name in gone:
-        clean.say(f"removed a stale mark: {name}")
+        clean.tell(f"removed a stale mark: {name}")
     for m in marks:
-        clean.say(describe(m))
+        clean.tell(describe(m))
     rc = status(marks)
     clean.say({FREE: "free: no other check holds the machine", TIMED: "a timed run is live: start nothing heavy; wait or ask the owner",
            PLAN: "a bench plan is on: start nothing heavy; wait for its end or ask the owner",
@@ -243,6 +243,7 @@ def program(cmd, cwd="."):
     return f"{name} {Path(script).name}" if script and Path(cwd, script).is_file() else name
 
 
+@clean.program
 def busy_main(argv=None):
     """`tools/busy.py`: CMD under a busy mark. Refuses (exit 3, or 5 for a plan) while another session's timed or
     plan mark is live, or waits up to `--wait-min` for it to end; then returns CMD's exit code."""
@@ -251,7 +252,7 @@ def busy_main(argv=None):
         clean.say("usage: python -I tools/busy.py [--project P] [--wait-min N] -- CMD ...", file=sys.stderr)
         return 2
     i = argv.index("--")
-    ap = argparse.ArgumentParser(description="a command under a busy mark (D-022)")
+    ap = clean.Parser(description="a command under a busy mark (D-022)")
     ap.add_argument("--project", default=Path.cwd().name)
     ap.add_argument("--wait-min", type=float, default=0.0)
     a, cmd = ap.parse_args(argv[:i]), argv[i + 1:]
@@ -262,12 +263,12 @@ def busy_main(argv=None):
             break
         if time.monotonic() >= end:
             for m in held:
-                clean.say(f"busy: refused, a {'timed run' if m['kind'] == 'timed' else 'bench plan'} is live: {describe(m)}",
+                clean.tell(f"busy: refused, a {'timed run' if m['kind'] == 'timed' else 'bench plan'} is live: {describe(m)}",
                       file=sys.stderr)
             if all(m.get("file") == f"rig-{a.project}.json" for m in held):
                 # unda's handoff 2026-11-18: its own rig's mark is held by the rig's dbus-daemon, a session of its own,
                 # so it is no ancestor of the caller. A check inside that rig is covered by the rig's timed mark.
-                clean.say(f"busy: that is {a.project}'s own rig: a check inside it runs under the rig's timed mark, without "
+                clean.tell(f"busy: that is {a.project}'s own rig: a check inside it runs under the rig's timed mark, without "
                       "busy.py; a build or a test outside the rig waits for its down",
                       file=sys.stderr)
             else:

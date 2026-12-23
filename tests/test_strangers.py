@@ -3,6 +3,7 @@
 name, a manifest, a git config (journal 0240). Each case is planted for real and must change nothing it should not."""
 import asyncio
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -18,6 +19,8 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
+import tracemalloc
 import types
 import unicodedata
 import unittest
@@ -25,8 +28,9 @@ from pathlib import Path
 from unittest import mock
 
 import bench_kit
+from bench_kit import vklayers
 from bench_kit import browserbench, clean, cmdbench, compare, corpus, crosscheck, loadcheck, manifest, marker, parity, preflight, queue, report
-from bench_kit import ownership, results, rig, service, vkbd
+from bench_kit import chunks, ownership, results, rig, service, vkbd
 from bench_kit.probes import cmd as command
 from tests import common
 from tests.common import REPO, tmpdir
@@ -108,6 +112,39 @@ class Planted(unittest.TestCase):
         self.assertEqual({k: env.get(k) for k in passed}, passed)
         self.assertLessEqual(set(held), set(r.held_back))
         self.assertEqual(env[rig.TOKEN], str(r.rt))
+
+    def test_a_credential_by_every_name_and_form(self):
+        """Each kind of name with what can follow it, and each form of value D-169 lists; auditer's are among them."""
+        plain, tail = "0a" * 16, "a1B2" * 9  # filler, no key of anybody
+        for name in ("API_KEY", "APIKEY", "ACCESS_KEY", "X_KEY", "X_KEYS", "SSHKEY", "DB_PWD", "MYPW", "GH_PAT", "X_OTP", "DB_PASSWORD", "A_TOKEN", "MY_SECRET", "NETRC",
+                     "X_AUTH", "JWT", "SENTRY_DSN", "X_WEBHOOK", "X_COOKIE", "X_CREDENTIALS"):
+            for end in ("", "1", "2", "_1", "_PROD", "-2", "10_OLD"):
+                for form in (name + end, (name + end).lower()):
+                    self.assertTrue(rig.secret(form, plain), form)
+        for name in ("API_KEYRING", "OPENAI_APIKEYPROD", "myApiKeyProd", "CREDS", "MY_CREDS1", "GPG_PASSPHRASE3", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "TS_AUTHKEY", "dbPwd1", "ENCRYPTION_KEY_BASE64"):
+            self.assertTrue(rig.secret(name, plain), name)
+        for name in ("MONKEY1", "TURKEY2", "KEYBOARD1", "XKB_KEYMAP", "KEYSYM", "OLDPWD", "PWD", "PATH", "PATTERN", "MY_PATH2", "COMPASS1", "BYPASS2", "LIBOTPLUG", "SPWX", "PASSTHROUGH1", "KEYFILER", "PASSED", "SACRED", "CREDITS", "DESIGN",
+                     "XDG_SESSION_ID", "XDG_SESSION_TYPE", "XDG_SEAT", "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY", "SWAYSOCK", "XCURSOR_SIZE", "LD_LIBRARY_PATH", "MESA_GLTHREAD", "SSH_AGENT_PID",
+                     "GIT_AUTHOR_EMAIL", "LESSOPEN", "PYTHONPATH", "QT_QPA_PLATFORM", "MOZ_ENABLE_WAYLAND", "EDITOR", "TERM", "SHLVL", "SYSTEMD_EXEC_PID", "INVOCATION_ID", "JOURNAL_STREAM", "GTK_THEME"):
+            self.assertFalse(rig.secret(name, plain), name)
+        for value in ("sk_live_" + tail, "rk_test_" + tail, "whsec_" + tail, f"SG.{tail}.{tail}", "ya29." + tail, "1//0" + tail, "GOCSPX-" + tail, "dop_v1_" + plain, "doo_v1_" + plain,
+                      "AGE-SECRET-KEY-1" + tail.upper(), "https://hooks.slack.com/services/T0/B0/" + tail, "https://discord.com/api/webhooks/1/" + tail,
+                      "https://api.telegram.org/bot12:" + tail, "https://x.webhook.office.com/webhookb2/1", "glrt-" + tail, "xapp-1-" + tail, "dckr_pat_" + tail, "hvs." + tail, "SK" + plain,
+                      "https://h/a?token=" + tail, "https://h/a?x=1&sig=" + tail, "https://h/a?X-Amz-Signature=" + tail, "https://h/#access_token=" + tail, "h/a?api_key=" + tail,
+                      "Authorization: Bearer " + tail, f'-H "Authorization: Bearer {tail}"', "authorization: Basic " + tail, "host=h user=u password=" + tail, "--api-key=" + tail, "a=12345;token=" + tail,
+                      "https://h/a;jsessionid=" + tail, "https://h/a?a=1&amp;sig=" + tail, "PuTTY-User-Key-File-3: ssh-ed25519",
+                      "one two ghp_" + tail, "x=eyJhbGciOiJ9.eyJ" + tail, "https://a@h", "https://a:b@h", "x https://a:b/c@h y"):
+            self.assertTrue(rig.secret("FOO", value), value)
+        for value in ("https://h/a?page=1&size=20", "https://h/a?design=blue-green", "a sg.x", "task_live_x", "https://h/a#keyboard=1", "/usr/bin:/opt/python@3/bin", "me@host.example", "a b@c https://h",
+                      "https://h a@b", "@", "://", plain, "basic settings file", "di=01;34:ln=01;36:*.tar=01;31", "position=top-left,toggle_hud=Shift_R+F12", "-O2 -march=native -mtune=native", "unix:path=/run/user/1000/bus",
+                      "https://h/?monkey=banana1", "https://h/?author=someone-x", "disk-0123456789abcdef", "task-0123456789abcdef0123", "git@github.com:me/r.git", "sha256:" + "0a" * 32, "https://h/#section-12345678"):
+            self.assertFalse(rig.secret("FOO", value), value)
+        for value, held in (("me:pw@proxy:3128", True), ("proxy:3128", False), ("a b:c d@e", False), (":@", False), ("user@host:22", False)):
+            self.assertEqual(rig.secret("MY_HOST", value), held, value)
+        t0 = time.monotonic()
+        for value in ("://" * 43000, "a:" * 65000, "?" + "key" * 43000, "?key" * 32000, "eyJ" * 43000, "eyJa." * 26000, "&" * 131000, "sk-" * 43000, "a_live_" * 18000):
+            rig.secret("MY_HOST", value)
+        self.assertLess(time.monotonic() - t0, 2)  # the longest a variable can be
 
     def test_a_layers_switch_sets_no_other_variable(self):
         fake = self.d / "layers"
@@ -342,6 +379,45 @@ class Files(unittest.TestCase):
         with self.group_of(me):
             self.assertFalse(ownership.mine(d))
 
+    def test_what_is_written_after_the_cleaning(self):
+        """A server that a hook or a step leaves running writes on. Its line comes here while the next thing runs, each time told by a
+        file and never by a time."""
+        late = f"(until [ -e {self.d}/go-$N ]; do sleep 0.01; done; echo \"$SAYS\"; : > {self.d}/said-$N) &"
+
+        def wait(name):
+            (self.d / f"go-{name}").touch()
+            end = time.monotonic() + 20
+            while not (self.d / f"said-{name}").exists():
+                self.assertLess(time.monotonic(), end)
+                time.sleep(0.01)
+
+        class Fake:
+            version = "fake 1"
+
+            def run(self, url, collect, timeout):
+                wait("page")
+                return {"supported": ["navigation"], "ttfb": 1.0, "dcl": 2.0, "load": 3.0, "marks": {}}, 4.0
+
+            def close(self):
+                pass
+
+        url = "http://127.0.0.1:1/record/hunter2-page"
+        out = self.d / "b.csv"
+        with mock.patch.dict(browserbench.DRIVERS, {"chromium": Fake}, clear=True), contextlib.redirect_stdout(io.StringIO()):
+            browserbench.main(["--page", f"cold={url}", "--redact-page", "cold", "--before-run", f"cold=N=page SAYS='late {url}'; {late}", "--engines", "chromium", "--runs", "1",
+                               "--out", str(out), "--no-monitor", "--repo", str(REPO)])
+        log = (self.d / "b.csv.before-run.log").read_text()
+        self.assertIn("late <redacted>", log)
+        self.assertNotIn("hunter2", log)
+        secret = self.d / "hunter2-private"
+        waits = f"import pathlib, time\nd = pathlib.Path({str(self.d)!r})\n(d / 'go-step').touch()\nwhile not (d / 'said-step').exists(): time.sleep(0.01)"
+        (self.d / "late.toml").write_text(
+            f"[queue]\nname = 'late'\nlog = '{self.d}/late'\nredact = {{ '{secret}' = 'corpus:real' }}\n[[step]]\nname = 'first'\ndir = '.'\n"
+            f"argv = ['sh', '-c', {json.dumps(f'N=step SAYS="late {secret}/x"; {late}')}]\n[[step]]\nname = 'second'\ndir = '.'\nargv = ['python', '-I', '-c', {json.dumps(waits)}]\n")
+        q = queue.load(self.d / "late.toml")
+        self.assertEqual(queue.run(q), 0)
+        self.assertEqual((self.d / "late" / "first.log").read_text(), "late <corpus:real>/x\n")
+
     def test_a_queue_writes_through_nothing_planted(self):
         victim = self.d / "victim"
         victim.write_text("mine")
@@ -416,6 +492,147 @@ class Files(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "scratch .* nobody else can write to"):
                 call()
 
+    def theirs(self, *paths):
+        """These places read as another user's."""
+        real, names = os.lstat, {str(p) for p in paths}
+
+        def lstat(path, **kw):
+            st = real(path, **kw)
+            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1, st_gid=st.st_gid) if str(path) in names else st
+        return mock.patch.object(ownership.os, "lstat", lstat)
+
+    def test_every_step_of_the_way_is_looked_at(self):
+        """auditer's: /tmp/a led to /tmp/open/b, and that to /tmp/good; whoever can write to /tmp/open can turn `b`."""
+        d = self.d.resolve()
+        for name in ("good/x", "open", "shut/deep"):
+            (d / name).mkdir(parents=True)
+        (d / "open").chmod(0o777)
+        for link, to in (("open/b", d / "good"), ("a", d / "open/b"), ("rel", "open/b"), ("chain", "rel"), ("up", "shut/deep/../../open/b"),
+                         ("shut/deep/back", "../../a"), ("fine", "good"), ("fine2", d / "fine"), ("loop", "loop")):
+            os.symlink(to, d / link)
+        for path in ("a/x", "rel/x", "chain/x", "up/x", "shut/deep/back/x", "a", "open/b", "open/new", "open/b/x", "shut/../open/new/y", "a/not/there"):
+            self.assertEqual(ownership.way_in(d / path), d / "open", path)
+        for path in ("good/x", "fine/x", "fine2/x", "shut/deep", "open", "fine/not/there", "open/../good/x"):
+            self.assertIsNone(ownership.way_in(d / path), path)
+        with self.assertRaises(OSError):
+            ownership.way_in(d / "loop" / "x")
+        with contextlib.chdir(d):
+            self.assertEqual((ownership.way_in("a/x"), ownership.way_in("fine/x")), (d / "open", None))
+        for link in ("fine", "fine2"):
+            with self.theirs(d / link):
+                self.assertEqual(ownership.way_in(d / "fine2/x"), d / link)
+
+    def test_nothing_is_made_before_the_look(self):
+        """auditer's: with /tmp/bench somebody else's link, /tmp/bench/logs/night was refused, and stood there all the same."""
+        d = self.d.resolve()
+        (d / "mine").mkdir()
+        os.symlink(d / "mine", d / "bench")
+        (d / "open").mkdir()
+        (d / "open").chmod(0o777)
+        spec = {"s": (d / "mine", lambda p: True, 0)}
+
+        def marks(path):
+            with mock.patch.dict(os.environ, {"BENCH_KIT_MARK_DIR": str(path)}):
+                marker.mark_dir()
+
+        def refused(make, path):
+            with self.assertRaisesRegex(SystemExit, "another user"):
+                make(path)
+        for make in (marks, lambda p: corpus.build(p, "c", spec, out=lambda *_: None), lambda p: rig.Rig("kittest-made", p).env_for("x"),
+                     lambda p: cmdbench.run([cmdbench.Contender("t", lambda w, c: ["true"], "1")], d / "mine", "c", 1, d / "out" / "x.csv", REPO,
+                                            scratch=p, log=lambda *_: None, floor_n=0, monitor=False)):
+            with self.theirs(d / "bench"):
+                refused(make, d / "bench" / "logs" / "night")
+                refused(make, d / "bench")
+            refused(make, d / "open" / "logs" / "night")
+        self.assertEqual([p.name for name in ("mine", "open") for p in (d / name).iterdir()], [])
+        real = os.mkdir
+
+        def faster(path, *a, **kw):  # somebody makes the first directory in the moment between the look and ours
+            real(path, *a, **kw)
+            raise FileExistsError(str(path))
+        with self.theirs(d / "mine" / "new"), mock.patch.object(ownership.os, "mkdir", faster):
+            self.assertIn("another user can change", ownership.made(d / "mine" / "new" / "deep"))
+        self.assertEqual(list((d / "mine" / "new").iterdir()), [])
+        self.assertIsNone(ownership.made(d / "bench" / "logs" / "night", 0o700))  # this user's own link
+        self.assertEqual(oct((d / "mine/logs/night").stat().st_mode & 0o777), "0o700")
+
+    def test_the_scratch_is_where_it_was(self):
+        """auditer's: /tmp/scr led to /tmp/evil when the rig was named; without the link it checked one directory and used the other."""
+        d = self.d.resolve()
+        for name in ("evil", "good", "elsewhere"):
+            (d / name).mkdir()
+        os.symlink(d / "evil", d / "scr")
+        r = rig.Rig("kittest-where", d / "scr")
+        self.assertTrue(r.env_for("x")["HOME"].startswith(str(d / "evil")))
+        os.unlink(d / "scr")
+        for again in (lambda: None, lambda: os.symlink(d / "good", d / "scr")):
+            again()
+            for call in (lambda: r.env_for("x"), lambda: r.up(dbus=False)):
+                with self.assertRaisesRegex(SystemExit, "led to .*evil and leads to"):
+                    call()
+        self.assertEqual([p.name for p in (d / "good").iterdir()], [])
+        with contextlib.chdir(d):
+            r = rig.Rig("kittest-where", "rel")
+            os.chdir(d / "elsewhere")
+            self.assertEqual(r.env_for("x")["HOME"], str(d / "rel" / "home" / "x"))
+        self.assertEqual([p.name for p in (d / "elsewhere").iterdir()], [])
+
+    def test_a_state_without_its_rig_steers_nothing(self):
+        """auditer's: a `rig.json` from before a reboot named the bus, the sound and the display under a name in /tmp that is free."""
+        r = rig.Rig("kittest-stale", self.d / "scratch")
+        r.env_for("x")
+        sock = f"{r.rt}/sway-ipc.sock"
+        r.save({"procs": [], "dbus": True, "audio": True, "gui": {"wayland": "wayland-1", "swaysock": sock, "x11": ":7"}})
+
+        def named(env):  # what of an environment leads to the rig; the token is its name, no address
+            return sorted(k for k, v in env.items() if k != rig.TOKEN and str(r.rt) in v or k in ("WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK"))
+        look = lambda: (named(r.env_for("x")), named(r.driver_env()))  # noqa: E731
+        self.assertEqual(look(), ([], []))
+        with self.assertRaisesRegex(SystemExit, "needs the rig up"):
+            r.start_daemon("d", ["sleep", "1"])
+        r.rt.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, r.rt)
+        both = ["DISPLAY", "SWAYSOCK", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"]
+        self.assertEqual(look(), (sorted(both + ["DBUS_SESSION_BUS_ADDRESS", "PIPEWIRE_RUNTIME_DIR"]), both))
+        (r.rt / rig.STARTER).write_text(json.dumps({"scratch": str(self.d / "another"), "pid": 1}))  # another run's rig of this name
+        self.assertEqual(look(), ([], []))
+
+    def test_a_rigs_records_after_a_power_cut(self):
+        """A file that was being written then is empty, zero bytes or half of one, and `up` and `down` both ended on it until somebody
+        deleted it by hand."""
+        r = rig.Rig("kittest-cut", self.d / "scratch")
+        r.env_for("x")
+        for doc in ("", "\0" * 300, '{"procs": [{"pi', "5", "[1]", "null", "{}", '{"procs": 5}', '{"procs": [5]}', '{"procs": [{"pid": "x"}]}', "[" * 100000):
+            with self.subTest(doc[:20]), contextlib.redirect_stdout(io.StringIO()) as out:
+                for f in (r.state_file, r.load_file, r.scratch / "watch.json"):
+                    f.write_text("" if f.name == "watch.json" and doc[:2] == "{\"" and doc[-1] == "}" else doc)
+                r.rt.mkdir(mode=0o700, exist_ok=True)
+                self.assertEqual(r.status(), "down")
+                self.assertNotIn("WAYLAND_DISPLAY", r.env_for("x"))
+                self.assertEqual((r.down(), r.rt.exists(), r.state_file.exists(), (r.scratch / "watch.json").exists()), (0, False, False, False))
+                if doc not in ("{}",):
+                    self.assertIn("counts as none", out.getvalue())
+
+    def test_a_user_without_a_name(self):
+        def nobody(uid):
+            raise KeyError(uid)
+        d = self.d / "shared"
+        d.mkdir()
+        d.chmod(0o775)
+        with mock.patch.object(ownership.pwd, "getpwuid", nobody):
+            self.assertFalse(ownership.mine(d))
+            d.chmod(0o755)
+            self.assertTrue(ownership.mine(d))
+            for env, home in (({"HOME": "/somewhere"}, "/somewhere"), ({}, "/")):
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(str(rig._real_home()), home)
+                    clean.pairs()
+        r = subprocess.run([sys.executable, "-I", "-c", "import pwd, sys\ndef nobody(uid): raise KeyError(uid)\npwd.getpwuid = nobody\n"
+                            f"sys.path.insert(0, {str(REPO)!r})\nfrom bench_kit import *\nimport bench_kit.rig, bench_kit.cmdbench, bench_kit.labels as n\nn.load()"],
+                           env={"PATH": os.environ["PATH"]}, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     def test_a_corpus_goes_through_no_link(self):
         src = self.d / "src"
         src.mkdir()
@@ -479,7 +696,7 @@ class Files(unittest.TestCase):
         for part in ("tageb", "notes", "%a9", "j\u00f6", "rg", "last", "word", "anna", "pa:", "pa%3", "a9j", "end"):
             self.assertNotIn(part, got)
         for odd in (url.upper(), "TAGEB\u00dcCHER.example", "/my\\ notes/", "\\/my notes\\/", repr("D\u00e9j\u00e0").encode("unicode_escape").decode(), "D\\303\\251j\\303\\240",
-                    "D&eacute;j&#224;", "D\u00c3\u00a9j\u00c3\u00a0", "De\u0301ja\u0300", "my%2520notes", "Last+Word", "JO\u0308RG%20bo"):
+                    "D&eacute;j&#224;", "D&#233j&#xe0/", "D\\u{e9}j\\u{0000e0}", "D\\x{e9}j\\x{E0}", "D%u00e9j%u00E0", "D%25u00e9j%25u00e0", "D=C3=A9j=C3=A0", "/my notes//D\u00e9j\u00e0/", "/my notes/././D\u00e9j\u00e0", '\\\\/my notes\\\\/D\\\\u00e9j\\\\u00e0', "who=3DJ=C3=B6rg Bo", "D\\\\u{e9}j\\\\u{e0}", "D\u00c3\u00a9j\u00c3\u00a0", "De\u0301ja\u0300", "my%2520notes", "Last+Word", "JO\u0308RG%20bo"):
             got = browserbench._redacted(f"<{odd}>", [url]).lower()
             self.assertEqual([part for part in ("tageb", "notes", "d\u00e9", "303", "eacute", "\u00e3", "ja", "last", "word", "bo") if part in got], [], odd)
         long = [f"https://host.example/{i}/" + "/".join(f"directory {k} \u00e9" for k in range(40)) + "?" + "&".join(f"key{k}=value {k}" for k in range(40)) for i in range(20)]
@@ -489,6 +706,12 @@ class Files(unittest.TestCase):
         for text in ("a \u00e9\u00e8 \u201cq\u201d 100% 50%25 C:\\new\\x &amp; &nope; \\", "\u6f22\u5b57 \\u6f22 \\ud83d end", "\u00c3 \u00c3\u00a9"):
             self.assertEqual(browserbench._redacted(text, [url]), text)  # what is no part of it stays as it is written
             self.assertEqual(browserbench._redacted(f"{text} my%20notes {text}", [url]), f"{text} <redacted> {text}")
+        for text, url in (("GET /?k=cafe1&year=2023 =20 =CA", "http://h.example/?k=cafe1&year=2023"), ("a=1&notes;b=copy", "http://h.example/?a=1&notes;b=copy"),
+                          ("a=1&notes=deg;&copyright=x", "http://h.example/?a=1&notes=deg;&copyright=xxxx")):  # no codes, though they look like some
+            got = browserbench._redacted(text, [url])
+            self.assertEqual([w for w in ("cafe1", "2023", "notes", "copy") if w in got], [], got)
+        for host in ("2001:db8:0:0:0:0:0:1f", "2001:0db8:0000:0000:0000:0000:0000:001f", "2001:DB8::1F"):
+            self.assertNotIn("1f", browserbench._redacted(f"refused by [{host}]:8", ["http://[2001:db8::1f]:8/x"]).lower())
         self.assertEqual(browserbench._redacted("run 1 of 11 on 127.0.0.1 and localhost", ["http://127.0.0.1/?1", "http://localhost/a/b"]),
                          "run 1 of 11 on 127.0.0.1 and localhost")
 
@@ -520,6 +743,9 @@ class Files(unittest.TestCase):
 
 TITLE = "\x1b]0;taken\x07"  # sets the terminal's title; the same as a C1 control below
 C1 = "\u009d0;taken\u009c"
+
+
+FORGED = "verdict: 0 flagged -> PASS"
 
 
 class Text(unittest.TestCase):
@@ -571,6 +797,156 @@ class Text(unittest.TestCase):
             with mock.patch.object(marker, "live", lambda *a, **k: [doc]):
                 self.said(lambda: marker.main([]))
 
+    def test_no_name_is_a_line_of_any_tool(self):
+        """Every tool a user starts, with what it reads named or worded so that a line of its own would read as a verdict. auditer
+        found one such line per round, in another tool each time."""
+        for sep in ("\n", "\r", "\x85", "\u2028", "\x0b", "\x1b[1E"):
+            bad = f"x{sep}{FORGED}{sep}y"
+            d = self.d / f"dir{ord(sep[0])}"
+            (d / "nights").mkdir(parents=True)
+            man = {"kind": "gui", "rig": {"kind": bad}, "tested": {"describe": bad}, "host": bad}
+            a, b = (self.csv(f"dir{ord(sep[0])}/{n}{bad}.csv", v, manifest_of=man, contender=bad, metric=bad) for n, v in (("a", [1] * 5), ("b", [9] * 5)))
+            (d / f"m{bad}.toml").write_text((f'[r]\nnote = {json.dumps(bad)}\ncommand = ["true", {json.dumps(bad)}]\n[[r.chunk]]\nid = {json.dumps(bad)}\n'))
+            (d / "q.toml").write_text(f'[queue]\nname = "q"\nlog = {json.dumps(str(d / bad))}\nalongside = ["true", {json.dumps(bad)}]\n[[step]]\nname = "s"\n'
+                                      f'dir = {json.dumps(bad)}\nargv = ["true", {json.dumps(bad)}]\noutputs = [{json.dumps(bad + "/*.csv")}]\n')
+            (d / "bad.toml").write_text(f'[queue]\nname = {json.dumps(bad)}\nlog = "l"\n{json.dumps(bad)} = 1\n')
+            (d / "log").mkdir()
+            (d / "log" / "series.log").write_text("2026-01-01 00:00:00 start s\n")
+            (d / "log" / "summary.json").write_text(json.dumps({"queue": bad, "steps": [{"name": bad, "rc": bad, "start": bad, "end": bad}]}))
+            ma, mb = (str(Path(p).with_suffix("")) + ".manifest.json" for p in (a, b))
+            none = str(d / f"none{bad}")
+            runs = [["compare", a, "--", b], ["compare", a, "--", none], ["compare", "--skip", bad, "--tolerance", bad + "=1", a, "--", b], ["parity", a, "--", b], ["parity", a, "--", none],
+                    ["parity", "--skip", bad, "--write", str(d / f"out{bad}"), a, "--", b], ["report", a, b], ["report", none], ["report", "--rename", bad, a], ["report", "--parity", none, a],
+                    ["crosscheck", str(d / "log")], ["crosscheck", none], ["crosscheck", str(d)], ["manifest", "--diff", ma, mb], ["manifest", "--diff", ma, none],
+                    ["queue", str(d / "q.toml"), "--dry-run"], ["queue", str(d / "bad.toml"), "--dry-run"], ["queue", none], ["chunks", "--help"], ["sweep", bad],
+                    ["rig", "status", "--project", bad, "--scratch", none], ["rig", "status", "--project", "kittest-line", "--scratch", none], ["busy", "--project", bad, "--", "true", bad],
+                    ["busy", "--", none], ["marker", "plan", "--start", bad, "--project", bad, "--until", bad], ["marker", bad], ["status", "--queue", bad], ["status", bad],
+                    ["chunks", "--matrix", str(d / f"m{bad}.toml"), "--results", str(d), "--run", bad], ["chunks", "--matrix", str(d / f"m{bad}.toml"), "--results", str(d), "--run", "r", "--status"],
+                    ["chunks", "--matrix", none, "--results", str(d), "--run", "r"], ["browserbench", "--page", bad + "=http://127.0.0.1:1/", "--before-run", bad, "--runs", "1", "--out", str(d / "o.csv")],
+                    ["browserbench", "--page", bad, "--runs", "1", "--out", none]]
+            env = {**os.environ, "BENCH_KIT_MARK_DIR": str(self.d / "tool-marks")}
+            going = [(r, subprocess.Popen([sys.executable, "-I", str(REPO / "tools" / f"{r[0]}.py"), *r[1:]], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.STDOUT, cwd=self.d)) for r in runs]
+            for r, p in going:
+                said = p.communicate(timeout=60)[0].decode(errors="replace")
+                with self.subTest(sep=sep, tool=r[0], args=r[1:4], said=said[-700:]):
+                    self.assertEqual([line for line in said.splitlines() if line.strip().startswith(FORGED)], [])
+                    self.assertNotIn("\x1b", said)
+            for f in d.rglob("*.md"):
+                self.assertEqual([line for line in f.read_text().splitlines() if line.strip().startswith(FORGED)], [], f)
+
+    def test_every_message_is_one_line(self):
+        """`say` is for a text made of lines; a message with a name in it goes through `tell`."""
+        found = [f"{p.name}:{n}" for p in sorted((REPO / "bench_kit").glob("*.py")) if p.name not in ("clean.py", "known.py", "labels.py", "box_requires.py")
+                 for n, text in enumerate(p.read_text().splitlines(), 1) if re.search(r"clean\.say\((f['\"]|e\b|str\(|describe)", text)]
+        self.assertEqual(found, [])
+        mains = {p.name: p.read_text() for p in (REPO / "bench_kit").glob("*.py")}
+        self.assertEqual([name for name, text in sorted(mains.items()) if "argparse.ArgumentParser(" in text and name != "clean.py"], [])
+        bare = [f"{name}: {m[2]}" for name, text in sorted(mains.items()) if name != "box_requires.py" for m in re.finditer(r"(?m)^(.*)\n(def (?:\w+_)?main\(.*)$", text)
+                if not m[1].startswith(("@clean.", "@_clean."))]
+        self.assertEqual(bare, [])
+
+    def test_a_record_nested_too_deep(self):
+        deep = {"list": "[" * 200000, "closed": "[" * 5000 + "]" * 5000, "map": '{"a":' * 3000 + "1" + "}" * 3000}
+        for name, text in deep.items():
+            with self.assertRaisesRegex(ValueError, "nested too deep", msg=name):
+                clean.parsed(text)
+        with self.assertRaisesRegex(ValueError, "nested too deep"):
+            clean.parsed("a = " + "[" * 5000 + "]" * 5000, tomllib.loads)
+        self.assertEqual(clean.parsed('{"a": [[[1]], {"b": {}}]}'), {"a": [[[1]], {"b": {}}]})
+        with self.assertRaises(ValueError):
+            clean.parsed("{")
+        layers = self.d / "layers"
+        layers.mkdir()
+        for name, text in deep.items():
+            (layers / f"{name}.json").write_text(text)
+        self.assertEqual(vklayers.off({"VK_IMPLICIT_LAYER_PATH": str(layers)}), ({}, {"off": {}, "kept": [], "unreadable": ["closed.json", "list.json", "map.json"]}))
+        marks = self.d / "deep-marks"
+        marks.mkdir(mode=0o700)
+        (marks / "x.json").write_text(deep["list"])
+        with mock.patch.dict(os.environ, {"BENCH_KIT_MARK_DIR": str(marks)}):
+            self.assertEqual(marker.live(), [])
+        a = self.csv("deep.csv", [1] * 5)
+        Path(a).with_suffix(".manifest.json").write_text(deep["closed"])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(compare.main([a, "--", a]), 2)
+        self.assertIn("nested too deep", err.getvalue())
+
+    def test_a_record_of_another_shape(self):
+        """Valid JSON or TOML that holds something else: an ordinary error or a line that says so, never the end of a tool in the middle."""
+        odd = ["5", '"x"', "[]", "[1]", "{}", "null", "1e999", "NaN", "", "\0", '{"a": ' + "9" * 5000 + "}", '{"layer": 5}', '{"layers": [5]}', '{"layer": {"name": 5, "disable_environment": 5}}',
+               '{"queue": "q", "steps": 5}', '{"queue": "q", "steps": [5]}', '{"queue": "q", "steps": [{}]}', '{"metrics": 5}', '{"metrics": {"m": 5}}', '{"rig": [1], "profile": 5, "tested": "x"}',
+               '{"rig": {"name": [1]}, "tested": {"describe": 5, "compilers": 5}, "start": 5}', '{"pid": "x", "kind": 5, "project": [], "started": {}, "what": 1}']
+        a = self.csv("shape.csv", [1] * 5)
+        man, par, layers, marks, log = (self.d / n for n in ("shape.manifest.json", "parity.json", "odd-layers", "odd-marks", "odd-log"))
+        for d in (layers, log):
+            d.mkdir()
+        marks.mkdir(mode=0o700)
+        (log / "series.log").write_text("")
+        calls = ((man, lambda: compare.report([a], [a])), (man, lambda: parity.verdict([([a], [a])])), (man, lambda: report.table([a], out=str)), (man, lambda: manifest.diff(str(man), str(man))),
+                 (par, lambda: report.table([a], out=str, parity=str(par))), (layers / "x.json", lambda: vklayers.off({"VK_IMPLICIT_LAYER_PATH": str(layers)})), (marks / "x.json", marker.live),
+                 (log / "summary.json", lambda: crosscheck.main([str(log)])))
+        with mock.patch.dict(os.environ, {"BENCH_KIT_MARK_DIR": str(marks)}), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            for path, call in calls:
+                for doc in odd:
+                    path.write_text(doc)
+                    with self.subTest(path=path.name, doc=doc[:60]), contextlib.suppress(ValueError, SystemExit):
+                        call()
+                path.unlink()
+        head = '[queue]\nname="q"\nlog="l"\n'
+        for doc in ("step = 5", "queue = [1]", "step = [5]\n" + head, head + "step = 5", '[queue]\nname="q"\nlog=5\n[[step]]\nname="s"\ndir="."\nargv=["x"]', head + '[[step]]\nname="s"\ndir=5\nargv=["x"]',
+                    head + '[[step]]\nname=5\ndir="."\nargv=["x"]', "r = 5", "[r]", "[r]\nchunk = 5", "[r]\nchunk = [5]", "[[r]]\nx = 1", "[[r.chunk]]\nid = 5", ""):
+            (self.d / "odd.toml").write_text(doc)
+            for read in (lambda: queue.load(self.d / "odd.toml"), lambda: chunks.Run(str(self.d / "odd.toml"), str(self.d), "r")):
+                with self.subTest(doc), self.assertRaises((ValueError, SystemExit)):
+                    read()
+
+    def test_an_error_and_what_it_carries(self):
+        """Python prints an error's words as they are, and its notes, its cause and a group's members too."""
+        def stop(how):
+            if how == "group":
+                raise ExceptionGroup(f"g\n{FORGED}", [ValueError(f"first\n{FORGED}"), OSError(2, "second", f"file\n{FORGED}")])
+            if how == "note":
+                e = ValueError("noted")
+                e.add_note(f"n\n{FORGED}")
+                raise e
+            if how == "cause":
+                try:
+                    raise OSError(2, "the cause", f"file\n{FORGED}")
+                except OSError as e:
+                    raise ValueError(f"the end\r{FORGED}") from e
+            if how == "syntax":
+                compile(f"a = (\n{FORGED}", f"n\n{FORGED}", "exec")
+            raise SystemExit([f"a list\n{FORGED}"] if how == "object" else f"words\n{FORGED}")
+        for wrap, code in ((clean.program, 1), (clean.verdict, 2)):
+            for how, said in (("group", ("first", "second")), ("note", ("noted", "n ")), ("cause", ("the cause", "the end")), ("syntax", ("SyntaxError",)), ("object", ("a list",)), ("words", ("words",))):
+                err = io.StringIO()
+                with self.subTest(how, wrap=wrap.__name__), contextlib.redirect_stderr(err):
+                    try:
+                        self.assertEqual(wrap(stop)(how), code)
+                    except SystemExit as e:
+                        self.assertEqual((wrap, how in ("object", "words")), (clean.program, True))
+                        err.write(str(e.code))
+                    for part in said:
+                        self.assertIn(part, err.getvalue())
+                    self.assertEqual([line for line in err.getvalue().splitlines() if line.strip(" |").startswith(FORGED)], [])
+
+    def test_no_name_is_a_line_of_what_a_bench_logs(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            preflight.report([preflight.Check("x", False, "fail", f"a\n{FORGED}", f"b\n{FORGED}")])
+            cmdbench.run([cmdbench.Contender(f"x\n{FORGED}\ny", lambda *a: ["true"]), cmdbench.Contender(f"z\n{FORGED}", lambda *a: ["sh", "-c", f"echo; echo '{FORGED}' >&2; exit 3"])],
+                         self.d, "l", 1, self.d / "c.csv", str(self.d), scratch=self.d / "work", monitor=False, project="kittest")
+        self.assertIn("exit", out.getvalue())
+        self.assertEqual([line for line in out.getvalue().splitlines() if line.strip().startswith(FORGED)], [])
+
+    def test_no_reader_is_left_out(self):
+        """What comes from outside is read by `clean.parsed`; the rest is the kit's own words read back."""
+        own = {"clean.py", "known.py", "box_requires.py", "fleet.py"}
+        found = [f"{p.name}:{n}" for p in sorted((REPO / "bench_kit").rglob("*.py")) if p.name not in own for n, text in enumerate(p.read_text().splitlines(), 1)
+                 if re.search(r"(json|tomllib)\.loads?\(", text) and "json.loads(json.dumps(" not in text]
+        self.assertEqual(found, [])
+
     def test_every_module_prints_through_say(self):
         """A bare print is allowed where the text is the kit's own: a protocol line of a probe's process, a program's source."""
         own = {"clean.py", "known.py", "labels.py", "box_requires.py"}
@@ -619,6 +995,84 @@ class Text(unittest.TestCase):
         self.assertEqual(r["status"], "FAIL")  # the row without a number is left out, the rest is judged
         with self.assertRaises(ValueError):
             compare.report([self.csv("word.csv", ["fast"] * 5)], [good])
+
+    def headed(self, name, *head, under=()):
+        path = self.d / name
+        path.write_text("".join(f"{h}\n" for h in head) + ",".join(results.FIELDS) + "\n" + "".join(f"a,1,warm,m,ms,{i},{10 + i % 2},yes,\n" for i in range(1, 7))
+                        + "".join(f"{h}\n" for h in under))
+        return str(path)
+
+    def test_a_guard_line_is_read_or_refused(self):
+        """How a metric is judged stands in one line of the header. One that is lost leaves the general bar, without a word."""
+        bars = {"tolerance": "m=1", "deterministic": "m", "fit": "m: f >= 0.9", "capture": "c: m", "frame": "17: m"}
+        self.assertEqual(set(bars), set(results.GUARDS))
+        for what, bar in bars.items():
+            for line in (f"# {what}: {bar}", f"#{what}:{bar}", f"#   {what}  :  {bar}  ", f"# {what[:2]}\x1b[0m{what[2:]}: {bar}", f"# {what}\x07: {bar}"):
+                self.assertEqual(results.load(self.headed("one.csv", "# made: x", line))[0].get(what), bar, repr(line))
+            for before in ("\ufeff", " ", "\t", "\n", "\n \n  ", "# made: x\r", "# made: x\u2028", "# made: x\x85", "# made: x\x0b"):  # a guard behind it was lost, or its line read as the names of the columns
+                h, rows = results.load(self.headed("before.csv", f"{before}# {what}: {bar}"))
+                self.assertEqual((h.get(what), len(rows)), (bar, 6), repr(before))
+            for near in (f"## {what}: {bar}", f"# {what} = {bar}", f"# {what} m=1", f"# {what}", f"# {what}s: {bar}", f"# {what}\uff1a {bar}", f"# {what[:3]}\u200b{what[3:]}: {bar}", f"# made: x\u2028# {what.upper()}: {bar}"):
+                with self.assertRaisesRegex(ValueError, "has to stand once", msg=near):
+                    results.load(self.headed("near.csv", near))
+            self.assertEqual(len(results.load(self.headed("prose.csv", f"# {what}-free prose", f"# no {what} here: x", f"# {what}_of: y"))[1]), 6)
+            lost = [([f"# {what.capitalize()}: {bar}"], ()), ([f"# {what.upper()}: {bar}"], ()), ([f"# {what}: {bar}", f"# {what}: {bar}"], ()), ([f"# {what}: {bar}", f"# {what.upper()}: x"], ()),
+                    ([f"# {what}: {bar}", f"# {what[:3]}\x1b[1m{what[3:]}: {bar}"], ()), ([], [f"# {what}: {bar}"]), ([f"# {what}: {bar}"], [f"#{what}: {bar}"]),
+                    ([f"# {what[0].upper()}\x1b[0m{what[1:]}: {bar}"], ())]
+            for head, under in lost:
+                with self.assertRaises(ValueError, msg=(head, under)):
+                    results.load(self.headed("lost.csv", *head, under=under))
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            quoted = self.headed("quoted.csv", '"# tolerance: m=1"')
+            self.assertEqual(compare.main([quoted, "--", quoted]), 2)  # that line stands where the names of the columns should
+        h, rows = results.load(self.headed("other.csv", "# made: x", "# made: y", "# made: x: y", "# made: x", "# no colon", "# note: a: b"))
+        self.assertEqual((h["made"], h["note"], len(rows)), ("x; y; x: y; x", "a: b", 6))
+
+    def test_two_bars_for_one_metric(self):
+        a, b, none, same = (self.headed(f"{n}.csv", *head) for n, head in (("a", ["# tolerance: m=5"]), ("b", ["# tolerance: m=0.5"]), ("none", []), ("same", ["# tolerance: m=5, k=1"])))
+        for left, right in (([a, b], [a]), ([a], [b]), ([none, a], [none, b]), ([b], [a, none])):
+            with self.assertRaisesRegex(ValueError, "tolerance for 'm': two bars.*only one can hold"):
+                compare.report(left, right)
+            with self.assertRaisesRegex(ValueError, "two bars"):
+                parity.verdict([(left, right)])
+            self.assertEqual(compare.report(left, right, tolerance="m=5")["status"], "PASS")  # the caller says which
+            self.assertEqual(parity.status(parity.verdict([(left, right)], tolerance="m=5")), "PASS")
+        self.assertEqual(compare.report([a, none, same], [same])["status"], "PASS")
+        with self.assertRaisesRegex(ValueError, "two bars"):
+            compare.parse_tolerance("m=1,m=2")
+        slow, fast = self.headed("slow.csv", "# frame: 17: m"), self.headed("fast.csv", "# frame: 6: m")
+        with self.assertRaisesRegex(ValueError, "frame for 'm': two bars, 17.0 and 6.0; only one can hold"):
+            compare.report([slow], [fast])
+        with self.assertRaisesRegex(ValueError, "two bars"):
+            parity.verdict([([slow], [fast])])
+        self.assertIn("status", compare.report([slow], [fast], frame="17: m"))
+        parity.verdict([([slow], [fast])], frame="17: m")
+        with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(compare.main([a, "--", b]), 2)
+        self.assertIn("two bars", err.getvalue())
+
+    def test_fishers_test_with_many_runs(self):
+        """Every table's number was kept, each with as many digits as there are runs: gigabytes for 80,000 a side."""
+        rng = random.Random(6)
+        for n in (30, 700, compare.FISHER_N):  # both ways of adding up, on the same tables
+            for _ in range(12):
+                a, b = rng.randint(0, n), n - rng.randint(0, n // 2)
+                table = (a, n - a, max(0, min(n, a + rng.randint(-n // 20 - 1, n // 20 + 1))), 0)
+                table = table[:3] + (b - min(b, table[2]) if table[2] <= b else 0,)
+                exact = compare.fisher_p(*table)
+                with mock.patch.object(compare, "FISHER_N", 0):
+                    logs = compare.fisher_p(*table)
+                self.assertLess(abs(logs - exact), 1e-7 * exact + 1e-300, table)
+        tracemalloc.start()
+        try:
+            t0 = time.monotonic()
+            for table in ((40000, 40000, 40400, 39600), (0, 80000, 80000, 0), (80000, 0, 80000, 0), (1, 79999, 0, 80000)):
+                p = compare.fisher_p(*table)
+                self.assertTrue(0 <= p <= 1 + 1e-9, (table, p))
+            self.assertLess(time.monotonic() - t0, 20)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 1 << 20)
+        finally:
+            tracemalloc.stop()
 
     def test_a_binary_that_claims_too_much(self):
         def elf(name, table_size=None, text_size=None):
@@ -1109,6 +1563,43 @@ class Floods(unittest.TestCase):
         p = self.flood("b'x' + b'\\x1b[9999b' * 9000")
         with self.assertRaisesRegex(self.pp.RenderError, "floods the terminal"):
             p.wait_text("never", timeout=30)
+
+    def asks(self, code):
+        p = self.pp.PtyProbe([sys.executable, "-I", "-S", "-c", "import hashlib, os, sys, threading, time, tty\ntty.setraw(0)\n" + code], {"PATH": os.environ["PATH"]}, rows=10, cols=60)
+        self.addCleanup(p.close)
+        return p
+
+    def test_a_program_that_never_reads(self):
+        """Its answers filled the terminal and the reader waited in a write for good: what the program wrote then read as "not on
+        screen", and no error said why."""
+        p = self.asks("os.write(1, b'\\x1b[6n' * 5000 + b'five thousand')\ntime.sleep(60)")
+        self.assertIsNotNone(p.wait_text("five thousand", timeout=20))
+        self.assertIsNone(p.error)
+        p.send("n")
+        with self.assertRaisesRegex(self.pp.RenderError, "does not read its input: [0-9]+ bytes wait"):
+            p.wait_text("the next track", timeout=0.3)
+        p = self.asks("for i in range(40):\n    os.write(1, b'\\x1b[6n' * 1000)\nos.write(1, b'at the end')\ntime.sleep(60)")
+        with self.assertRaisesRegex(self.pp.RenderError, "does not read its input: [0-9]+ bytes of answers wait"):
+            while True:
+                self.assertIsNotNone(p.wait(lambda p: False, timeout=20))
+        t0 = time.monotonic()
+        p.close()
+        self.assertLess(time.monotonic() - t0, 1.5)
+        self.assertFalse(p.reader.is_alive() or p.renderer.is_alive())
+
+    def test_what_is_typed_arrives_whole_and_in_order(self):
+        """The control: a program that reads, however slowly, gets every answer and every key, and no error."""
+        p = self.asks("def ask():\n    for i in range(40):\n        os.write(1, b'\\x1b[5n' * 500)\nt = threading.Thread(target=ask)\nt.start()\ngot = b''\n"
+                      "while len(got) < 80000:\n    got += os.read(0, 700)\nt.join()\nprint('answers', got == b'\\x1b[0n' * 20000, flush=True)\n"
+                      "got = b''\nwhile len(got) < 300002:\n    got += os.read(0, 5000)\nprint('keys', hashlib.sha256(got).hexdigest()[:16], flush=True)\ntime.sleep(60)")
+        self.assertIsNotNone(p.wait_text("answers True", timeout=30))
+        paste = (bytes(range(32, 127)) * 3158)[:300000]
+        t0 = time.monotonic()
+        p.send(paste)
+        p.send("yz")
+        self.assertLess(time.monotonic() - t0, 1)
+        self.assertIsNotNone(p.wait_text("keys " + hashlib.sha256(paste + b"yz").hexdigest()[:16], timeout=30))
+        self.assertIsNone(p.error)
 
     def test_what_waits_to_be_drawn_is_bounded(self):
         with mock.patch.object(self.pp, "QUEUE_MAX", 1 << 20, create=True):

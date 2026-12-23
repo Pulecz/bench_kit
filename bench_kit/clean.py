@@ -10,8 +10,11 @@
 print: names of processes and windows, notes and labels from a file come from anywhere, and a terminal obeys what it is sent.
 """
 import bisect
+import argparse
 import functools
 import html
+import html.entities
+import json
 import os
 import re
 import sys
@@ -116,6 +119,49 @@ def line(text):
     return " ".join(text.splitlines()) if BREAK.search(text) else text
 
 
+def lines(items):
+    """A text made of lines: one for each item, whatever names stand in it."""
+    return "\n".join(line(item) for item in items)
+
+
+def tell(text, file=None, flush=False):
+    """`say` for a message, which is one line whatever names stand in it."""
+    say(line(text), file=file, flush=flush)
+
+
+class Parser(argparse.ArgumentParser):
+    """argparse's own, which repeats a wrong argument in its message as it was given."""
+
+    def error(self, message):
+        super().error(line(message))
+
+
+DEEPEST = 100  # brackets in brackets; no record of the kit has ten
+
+
+def parsed(text, read=json.loads):
+    """A JSON text from outside, or a TOML one with `read=tomllib.loads`. One nested too deep is a ValueError, as a broken one is: the
+    parser gives up on some, and what walks the record afterwards on the others."""
+    try:
+        got = read(text)
+        level = [got]
+        for _ in range(DEEPEST):
+            level = [v for one in level if isinstance(one, (dict, list)) for v in (one.values() if isinstance(one, dict) else one)]
+            if not level:
+                return got
+    except RecursionError:
+        pass
+    raise ValueError("it is nested too deep to be read")
+
+
+def record(text, read=json.loads):
+    """`parsed` for a file that has to hold names with values: a number or a list in its place is a ValueError as well."""
+    got = parsed(text, read)
+    if not isinstance(got, dict):
+        raise ValueError(f"it holds no record but {type(got).__name__}")
+    return got
+
+
 def lined(obj):
     """A record read from a file, every string in it through `line`, keys too."""
     if isinstance(obj, dict):
@@ -123,25 +169,57 @@ def lined(obj):
     return [lined(v) for v in obj] if isinstance(obj, list) else line(obj) if isinstance(obj, str) else obj
 
 
-def verdict(main):
-    """For a program whose exit code is its verdict: an error is none. Python's own code for an error is 1, which reads FAIL; it is
-    2 here, as for a wrong command."""
+def _told(e):
+    """An error and those that led to it, as Python prints them, but each message on one line: a name in it can hold anything."""
+    chain = []
+    while e is not None and e not in chain:
+        chain.append(e)
+        e = e.__cause__ or (None if e.__suppress_context__ else e.__context__)
+    for one in reversed(chain):
+        say("Traceback (most recent call last):", file=sys.stderr)
+        say("".join(traceback.format_tb(one.__traceback__)), file=sys.stderr, end="")
+        for each in (one, *(one.exceptions if isinstance(one, BaseExceptionGroup) else ())):
+            tell(f"{type(each).__name__}: {each}", file=sys.stderr)
+            for note in getattr(each, "__notes__", ()):
+                tell(note, file=sys.stderr)
+
+
+def program(main):
+    """For every command-line tool: what it ends with is printed as `tell` prints. Python itself would write the words of a
+    SystemExit or of an error as they are."""
     @functools.wraps(main)
-    def run(*args):
+    def run(*args, **kw):
         try:
-            return main(*args)
-        except Exception:  # noqa: BLE001 - whatever it was, it judged nothing
-            say(traceback.format_exc(), file=sys.stderr, end="")
-            say("no verdict: it stopped on the error above", file=sys.stderr)
-            return 2
+            return main(*args, **kw)
+        except SystemExit as e:
+            raise SystemExit(e.code if e.code is None or isinstance(e.code, int) else line(e.code)) from None
+        except Exception as e:  # noqa: BLE001 - printed whole
+            _told(e)
+            return 1
+    return run
+
+
+def verdict(main):
+    """`program` for one whose exit code is its verdict: an error is none. Python's own code for an error, and for words it ends with,
+    is 1, which reads FAIL; it is 2 here, as for a wrong command."""
+    @functools.wraps(main)
+    def run(*args, **kw):
+        try:
+            return main(*args, **kw)
+        except SystemExit as e:
+            if e.code is None or isinstance(e.code, int):
+                raise
+            tell(e.code, file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 - whatever it was, it judged nothing
+            _told(e)
+        say("no verdict: it stopped on the error above", file=sys.stderr)
+        return 2
     return run
 
 
 def cell(text):
     """A value as one cell of a Markdown table: a `|` or a newline in it opens no new cell or row."""
-    text = str(text)
-    text = escapes(text) if ODD.search(text) else text
-    return " ".join(text.split("\n")).replace("|", "\\|") if "\n" in text or "|" in text else text
+    return line(text).replace("|", "\\|")
 
 
 def pairs(mapping=None):
@@ -151,7 +229,7 @@ def pairs(mapping=None):
     for path, label in (mapping or {}).items():
         for form in {str(path), str(Path(path).resolve())}:
             out.append((form, f"<{label}>"))
-    home = os.environ.get("HOME") or str(Path.home())
+    home = os.environ.get("HOME") or os.path.expanduser("~")  # `~` itself for a user without a name
     for form in {home, str(Path(home).resolve())}:
         out.append((form, "~"))
     out.sort(key=lambda kv: -len(kv[0]))
@@ -160,26 +238,29 @@ def pairs(mapping=None):
 
 class Spelled:
     """Words to find in a text however they are written there: as they are, in capitals, as percent codes (once or twice), HTML's
-    `&eacute;` and `&#233;`, JSON's `\\u00e9`, a shell's or a program's `\\ `, `\\xc3\\xa9`, `\\303\\251`, with a separate accent, or as UTF-8
-    read as Latin-1. Words and text are brought into one plain form, and what is found there is replaced in the text itself."""
+    `&eacute;`, `&#233;` and `&#233`, JSON's `\\u00e9`, JavaScript's `%u00e9`, Rust's `\\u{e9}` and Perl's `\\x{e9}`, a shell's or a program's
+    `\\ `, `\\xc3\\xa9`, `\\303\\251`, a mail's `=C3=A9`, `//` or `/./` for `/`, with a separate accent, or as UTF-8 read as Latin-1. CSS's `\\e9 ` is none: it can
+    be an e and a 9. Words and text are brought into one plain form, and what is found there is replaced in the text itself."""
 
     _WIN = bytes(b for b in range(0x80, 0xA0) if b not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)).decode("cp1252")
     _HEX = "[0-9a-fA-F]"  # and never `re.I`: under it the capital I with a dot counts as an ASCII letter
     _BYTE = rf"%(?:25){{0,4}}{_HEX}{{2}}|\\{{1,8}}x{_HEX}{{2}}|\\{{1,8}}[0-3][0-7]{{2}}|[\x80-\xff{_WIN}]"
-    _UNIT = rf"\\{{1,8}}(?:u{_HEX}{{4}}|U{_HEX}{{8}})"
-    _CODE = re.compile(rf"(?:{_BYTE})+|&#?\w{{1,32}};|(?:{_UNIT})+|\\[^\w]|[^\x00-\x7f]")
-    _BYTE, _UNIT = re.compile(_BYTE), re.compile(_UNIT)
+    _UNIT = rf"\\{{1,8}}(?:u{_HEX}{{4}}|U{_HEX}{{8}}|[ux]\{{{_HEX}{{1,8}}\}})|%(?:25){{0,4}}u{_HEX}{{4}}"
+    _MAIL = "=[C-F][0-9A-F](?:=[89AB][0-9A-F]){1,3}|=3D"  # letters and its own sign only: `k=20` is a value, no space
+    _CODE = re.compile(rf"(?:{_UNIT})+|(?:{_BYTE})+|&\w{{1,32}};|&#(?:\d{{1,7}}|[xX]{_HEX}{{1,6}});?|{_MAIL}|\\{{1,8}}[^\w\\]|\\\\|(?<!:)/(?:\.?/)+|[^\x00-\x7f]")
+    _BYTE, _UNIT = re.compile(rf"{_BYTE}|={_HEX}{{2}}"), re.compile(_UNIT)
+    _LAST = re.compile(rf"({_HEX}+)\}}?$")
 
     def __init__(self, words):
         self.words = sorted({self._plain(w)[0] for w in words} - {""})
 
     @classmethod
     def _decoded(cls, code):
-        """[(the characters meant, how much of the text says so)] for one match of `_CODE`."""
+        """[(the characters meant, how much of the text says so)] for one match of `_CODE`; none for one that means nothing."""
         if code[0] == "&":
-            return [(html.unescape(code), len(code))]
+            return [(html.unescape(code), len(code))] if code[1] == "#" or code[1:] in html.entities.html5 else []
         if units := cls._UNIT.findall(code):
-            chars = "".join(chr(min(int(re.split("[uU]", u)[1], 16), 0x10FFFF)) for u in units)
+            chars = "".join(chr(min(int(cls._LAST.search(u)[1], 16), 0x10FFFF)) for u in units)
             return [(chars.encode("utf-16", "surrogatepass").decode("utf-16", "replace"), len(code))]
         parts = cls._BYTE.findall(code)
         if not parts:  # a character of its own, or one behind a backslash
@@ -197,19 +278,21 @@ class Spelled:
 
     @staticmethod
     def _value(part):
-        """The byte that a `%c3`, `\\xc3` or `\\303` means, or that this character is in Latin-1 or Windows' form of it."""
+        """The byte that a `%c3`, `=C3`, `\\xc3` or `\\303` means, or that this character is in Latin-1 or Windows' form of it."""
         if len(part) == 1:
             return part.encode("latin-1" if part <= "\xff" else "cp1252")[0]
-        return int(part[-2:], 16) if part[0] == "%" or part[-3] == "x" else int(part[-3:], 8)
+        return int(part[-2:], 16) if part[0] in "%=" or part[-3] == "x" else int(part[-3:], 8)
 
     @classmethod
     def _plain(cls, text):
         """(the plain form, [(where a code's characters begin there, where they end, where it ends in `text`)])"""
         out, at, done, size = [], [], 0, 0
         for m in cls._CODE.finditer(text):
+            if not (means := cls._decoded(m[0])):
+                continue
             out.append(text[done:m.start()].lower())
-            size, done = size + m.start() - done, m.start()
-            for chars, length in cls._decoded(m[0]):
+            size, done = size + len(out[-1]), m.start()
+            for chars, length in means:
                 out.append(unicodedata.normalize("NFD", unicodedata.normalize("NFD", chars).casefold()))
                 size, done = size + len(out[-1]), done + length
                 at.append((size - len(out[-1]), size, done, length))

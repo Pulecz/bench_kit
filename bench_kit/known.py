@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import procfs
+from . import clean, procfs
 from .probes import counters, procstat, threads
 
 WINDOWS, SECONDS = 5, 3.0
@@ -427,6 +427,7 @@ CHECKS = {"C-14": (c14_cpu, c14_peak, c14_child), "C-17": (c17,), "C-18": (c18_i
           "C-20": (c20,)}
 
 
+@clean.program
 def main(argv):
     """python -I tools/known.py [C-n ...]: the trust rows this box can check against known work (default: all)."""
     if any(a in ("-h", "--help") for a in argv):

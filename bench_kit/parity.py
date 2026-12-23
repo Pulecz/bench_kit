@@ -68,12 +68,14 @@ def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None):
     new = lambda: {"status": None, "n_a": None, "n_b": None, "rows": 0, "comparable": 0, "flagged": [], "excluded": [],  # noqa: E731
                    "_n": []}
     for i, (a_paths, b_paths) in enumerate(pairs, 1):
-        a, b = compare.load_side(a_paths), compare.load_side(b_paths)
+        own = compare.parse_tolerance(tolerance)
+        a, b = compare.load_side(a_paths, own), compare.load_side(b_paths, own)
         cap = compare.header_capture(list(a_paths) + list(b_paths))
         for c, deps in compare.parse_capture(capture).items():
             cap.setdefault(c, set()).update(deps)
         skip |= set(cap)  # a capture metric is the probe's own time: SKIP, like a rig-bound one
-        frm = {**compare.header_frame(list(a_paths) + list(b_paths)), **compare.parse_frame(frame)}  # D-110
+        frm = compare.parse_frame(frame)  # D-110
+        frm = {**compare.header_frame(list(a_paths) + list(b_paths), frm), **frm}
         fits = compare.merge_fit(compare.header_fit(list(a_paths) + list(b_paths)), fit)
         for r in compare.judge(a, b, skip, tolerance=tolerance, capture=cap, frame=frm, fit=fits):
             m = per.setdefault(r["metric"], new())
@@ -154,9 +156,9 @@ def write(per, pairs, skip, texts, out_dir):
     """parity.verdict.md + parity.json under `out_dir`; returns their paths."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    md = [f"# Parity verdict: {status(per)}", "", f"Rule: {RULE}.", f"Skipped (rig-bound): {', '.join(sorted(skip)) or 'none'}.", ""]
+    md = [f"# Parity verdict: {status(per)}", "", f"Rule: {RULE}.", f"Skipped (rig-bound): {clean.line(', '.join(sorted(skip))) or 'none'}.", ""]
     for i, (a_paths, b_paths) in enumerate(pairs, 1):
-        md.append(f"- pair {i}: A {', '.join(Path(p).name for p in a_paths)} -- B {', '.join(Path(p).name for p in b_paths)}")
+        md.append(clean.line(f"- pair {i}: A {', '.join(Path(p).name for p in a_paths)} -- B {', '.join(Path(p).name for p in b_paths)}"))
     md += [""] + table(per) + [""]
     for i, text in enumerate(texts, 1):
         md += [f"## pair {i}", "```", text.rstrip("\n"), "```", ""]
@@ -205,18 +207,19 @@ def main(argv):
         return 2
     pairs = list(zip(groups[0::2], groups[1::2]))
     for i, (a, b) in enumerate(pairs, 1):
-        clean.say(f"pair {i}: A {', '.join(Path(p).name for p in a)} -- B {', '.join(Path(p).name for p in b)}")
+        clean.tell(f"pair {i}: A {', '.join(Path(p).name for p in a)} -- B {', '.join(Path(p).name for p in b)}")
     try:
         per = verdict(pairs, skip, tol, cap, fit=fit)
     except ValueError as e:
-        clean.say(f"refused: {e}")
+        clean.tell(f"refused: {e}")
         return 2
     texts = [compare.report(a, b, skip=skip, tolerance=tol, capture=cap, fit=fit)["text"] for a, b in pairs]
-    clean.say("\n".join(table(per)))
-    clean.say(f"\n{status(per)} ({RULE})")
+    clean.say(clean.lines(table(per)))
+    clean.say()
+    clean.tell(f"{status(per)} ({RULE})")
     if out_dir:
         md, js = write(per, pairs, skip, texts, out_dir)
-        clean.say(f"written: {md}, {js}")
+        clean.tell(f"written: {md}, {js}")
     return {"PASS": 0, "FAIL": 1, "NOT COMPARABLE": 3}[status(per)]
 
 

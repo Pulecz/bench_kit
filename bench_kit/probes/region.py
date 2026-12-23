@@ -29,12 +29,13 @@ capture stays in `failures`, and `failed(t0, t1)` gives those that touch a run: 
 looked, so a screen time from such a run is not judged. The first sample after a hole says so too: its duration is the whole
 hole, its time the middle of it.
 """
-import json
 import subprocess
 import threading
 import time
 
 import numpy as np
+
+from .. import clean
 
 
 GRAB_TIMEOUT_S = 2.0  # the slowest capture seen is about 25 ms (blik, DP-1); an off output never answers
@@ -68,7 +69,7 @@ def output_off(region, env=None):
     too when sway cannot be asked (no swaymsg, no socket): `grab`'s timeout is the guard then."""
     try:
         r = subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True, env=env, timeout=5)
-        outs = json.loads(r.stdout) if r.returncode == 0 else []
+        outs = clean.parsed(r.stdout) if r.returncode == 0 else []
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     x, y = region[0], region[1]

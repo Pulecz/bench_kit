@@ -21,6 +21,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import clean
+
 DIR = Path(__file__).resolve().parent / "conf" / "profiles"
 CHOICES = {"contenders": ("big", "small", "all"), "driver": ("unpinned", "other"), "publish": ("gated", "local")}
 
@@ -51,7 +53,7 @@ def load(name_or_path):
     if not path.is_file():
         have = ", ".join(sorted(p.stem for p in DIR.glob("*.toml")))
         raise SystemExit(f"profiles: no profile {s!r} (kit profiles: {have})")
-    data = tomllib.loads(path.read_text())
+    data = clean.parsed(path.read_text(), tomllib.loads)
     known = set(Profile.__dataclass_fields__) - {"name"}
     unknown = set(data) - known
     if unknown:

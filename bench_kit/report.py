@@ -14,7 +14,6 @@ default, D-006), the table opens with NOT PUBLISHABLE and the metrics without a 
 without a fit too: the number may be of another picture. `levers(data, pairs, metric, cond)` prints candidate-vs-baseline deltas for named pairs. A project's
 own winner rule stays in the project (bag's stays in bag).
 """
-import json
 import statistics
 import sys
 from pathlib import Path
@@ -37,8 +36,10 @@ def gate(paths, parity=None):
             names.append(Path(p).name)
     passed = set()
     if parity:
-        doc = json.loads(Path(parity).read_text())
-        passed = {k for k, v in doc["metrics"].items() if v["status"] == "PASS"}
+        try:
+            passed = {k for k, v in clean.record(Path(parity).read_text())["metrics"].items() if v["status"] == "PASS"}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise SystemExit(f"report: {parity} is no parity.json that `parity --write` made: {type(e).__name__}: {e}") from None
     return gated, passed, names
 
 
@@ -105,6 +106,8 @@ def table(paths, metrics=None, out=clean.say, parity=None, rename=None, fit=None
     Opens with the D-011 banner when a CSV is a gated headless run (`gate`). `rename`: old metric names
     mapped to new ones on load (`rename_rows`); the gate still reads every CSV's manifest. Returns (data,
     invalid, versions) of `results.aggregate`."""
+    say = out
+    out = lambda text: say(clean.line(text))  # noqa: E731
     missing = [str(p) for p in paths if not Path(p).is_file()]
     if missing:
         raise SystemExit(f"report: no such CSV: {', '.join(missing)} (an unexpanded glob means no run wrote one)")
@@ -150,6 +153,8 @@ def table(paths, metrics=None, out=clean.say, parity=None, rename=None, fit=None
 def levers(data, pairs, metric, cond, out=clean.say, fit=None):
     """pairs = [(candidate, baseline)]: the median delta in the metric's unit, and the factor. `fit` as `compare.parse_fit` takes
     it: a side that showed the wrong picture is named on the line."""
+    say = out
+    out = lambda text: say(clean.line(text))  # noqa: E731
     fits = compare.parse_fit(fit)
     for a, b in pairs:
         va, vb = med(data.get(metric, {}).get((a, cond), [])), med(data.get(metric, {}).get((b, cond), []))
@@ -159,6 +164,7 @@ def levers(data, pairs, metric, cond, out=clean.say, fit=None):
             + "".join(f" {c}{t}" for c in (a, b) if (t := untrusted(data, fits, metric, (c, cond)))))
 
 
+@clean.program
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     metrics, parity = None, None

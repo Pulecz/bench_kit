@@ -23,8 +23,8 @@ The module imports only the standard library; the drivers import playwright (Chr
 WebDriver BiDi) when they start, so `tools/browserbench.py` runs it under `uv run --script` with both pinned (D-067).
 Each browser runs in its own process group and is stopped by it, never by name (D-002).
 """
-import argparse
 import asyncio
+import ipaddress
 import json
 import os
 import posixpath
@@ -119,7 +119,7 @@ def parsed(text):
     if not isinstance(text, str):
         raise Told("the page changed the collector: it failed, or returned no text of a sensible length")
     try:
-        return json.loads(text)
+        return clean.parsed(text)
     except (ValueError, RecursionError):
         raise Told("the page changed the collector: it returned no JSON") from None
 
@@ -273,7 +273,7 @@ class Firefox:
         try:
             self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
             while (left := end - time.monotonic()) > 0:
-                msg = json.loads(self.ws.recv(timeout=left))
+                msg = clean.parsed(self.ws.recv(timeout=left))
                 if msg.get("id") == self.n:
                     if msg.get("type") == "error":
                         raise RuntimeError(f"bidi {method}: {msg.get('error')}: {msg.get('message')}")
@@ -346,6 +346,15 @@ def _pages(specs):
     return out
 
 
+def _written_out(host):
+    """An IPv6 address in the two forms without `::`, as some programs log it; none for another host."""
+    try:
+        groups = ipaddress.IPv6Address(host.partition("%")[0]).exploded.split(":")
+    except ValueError:
+        return []
+    return [":".join(groups), ":".join(g.lstrip("0") or "0" for g in groups)]
+
+
 def _url_pairs(urls):
     """[(a `clean.Spelled`, "<redacted>")] for each URL whole, its path and its query, and for every piece between two separators on its
     own, since a log can show any of them without the rest (the host, a login, one directory, one value). Nothing under four
@@ -364,7 +373,7 @@ def _url_pairs(urls):
             forms |= {urlunsplit((u.scheme, h, path or "/", u.query, u.fragment)) for h in (u.netloc, host, name, puny)}
         forms |= {url, *re.split(r"[/;]", u.path), *re.split(r"[&=;]", u.query), u.fragment, *login.split(":"), login}
         if not re.fullmatch(r"localhost|127\.[\d.]+|::1", name):
-            forms |= {host, name, puny}
+            forms |= {host, name, puny, *_written_out(name)}
     forms |= {unquote(f) for f in forms} | {unquote(f.replace("+", " ")) for f in forms}
     forms = [f for f in forms if len(f) > 3]
     return [(clean.Spelled(forms), "<redacted>")] if forms else []
@@ -434,8 +443,9 @@ def _marks(specs, labels):
     return out
 
 
+@clean.program
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="browserbench", description=__doc__.splitlines()[0])
+    ap = clean.Parser(prog="browserbench", description=__doc__.splitlines()[0])
     ap.add_argument("--page", action="append", required=True, metavar="LABEL=URL", help="a page to time; repeatable")
     ap.add_argument("--mark", action="append", default=[], metavar="NAME[@LABEL,...]",
                     help="a performance.mark to read, on every page or only the labelled ones; repeatable")
@@ -491,7 +501,7 @@ def main(argv=None):
             for name in engines:
                 drivers[name] = DRIVERS[name]()
                 versions[name] = drivers[name].version
-                clean.say(f"browserbench: {versions[name]}")
+                clean.tell(f"browserbench: {versions[name]}")
             for r in range(1, a.runs + 1):
                 for name in engines:
                     for label, url in pages:
@@ -505,7 +515,7 @@ def main(argv=None):
                             except Exception as e:  # noqa: BLE001 - one failed nav is one invalid run, not the batch
                                 got, wall, fail = {}, 0.0, _why(e, private, label in a.redact_page)
                                 if isinstance(e, Hung):
-                                    clean.say(f"browserbench: run {r} {name} {label}: {fail}; its browser is started again")
+                                    clean.tell(f"browserbench: run {r} {name} {label}: {fail}; its browser is started again")
                                     drivers.pop(name).close()
                                     drivers[name] = DRIVERS[name]()
                                     versions[name] = drivers[name].version
@@ -532,8 +542,12 @@ def main(argv=None):
                                                       for label, url in pages},
                                             "marks": marks,
                                             "before_run": {k: _redacted(v, private) for k, v in hooks.items()}})
-        manifest.write(out, static, pk, m_start, manifest.capture("end"))
-    clean.say(f"browserbench: {a.runs} runs x {len(engines)} engines x {len(pages)} pages -> {out}")
+        try:
+            manifest.write(out, static, pk, m_start, manifest.capture("end"))
+        finally:
+            if hook_log.is_file():  # a server that a hook left running wrote into it since
+                clean.file(hook_log, _url_pairs(private) + clean.pairs())
+    clean.tell(f"browserbench: {a.runs} runs x {len(engines)} engines x {len(pages)} pages -> {out}")
     return 0
 
 

@@ -17,9 +17,7 @@ with SLACK_S: the writers stamp whole seconds at two moments. The program of a s
 that on a busy box, so its pid's stamp has to lie inside the step. Exit: 0 no mismatch, 1 any, 2 nothing to check or a path
 that is neither.
 """
-import argparse
 import datetime as dt
-import json
 import re
 import sys
 from pathlib import Path
@@ -98,7 +96,7 @@ def _manifest_inside(f, where, csv, lo, hi):
     side = csv.with_name(csv.name[:-len(csv.suffix)] + ".manifest.json") if csv.suffix else csv
     if side == csv or not side.is_file():
         return False
-    doc = clean.lined(json.loads(side.read_text()))
+    doc = clean.lined(clean.record(side.read_text()))
     at = [(doc.get(k) or {}).get("time") if isinstance(doc.get(k), dict) else None for k in ("start", "end")]
     if None in at:
         return False
@@ -124,7 +122,7 @@ def queue_dir(logd):
     """A queue's log dir -> Found."""
     logd, f = Path(logd), Found()
     where = logd.name
-    summary = clean.lined(json.loads((logd / "summary.json").read_text()))
+    summary = clean.lined(clean.record((logd / "summary.json").read_text()))
     log = last_series((logd / "series.log").read_text())
     if log is None:
         f.bad.append(f"{where}: series.log holds no series")
@@ -176,7 +174,7 @@ def state_file(path):
     """A chunked run's `<run>.state.json` -> Found."""
     path, f = Path(path).resolve(), Found()
     run = path.name[:-len(".state.json")]
-    chunks = clean.lined(json.loads(path.read_text()))["chunks"]
+    chunks = clean.lined(clean.record(path.read_text()))["chunks"]
     said = {}
     vpath = path.with_name(f"{run}.verdict.md")
     for line in vpath.read_text().splitlines() if vpath.is_file() else []:
@@ -217,22 +215,22 @@ def check(path):
 
 @clean.verdict
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="cross-read a run's logs, states and file times (C-1)")
+    ap = clean.Parser(description="cross-read a run's logs, states and file times (C-1)")
     ap.add_argument("path", nargs="+", help="a queue's log dir, or a chunked run's .state.json")
     total = Found()
     for p in ap.parse_args(argv).path:
         try:
             f = check(p)
         except (ValueError, OSError, KeyError) as e:
-            clean.say(f"crosscheck: {p}: {e.__class__.__name__}: {e}" if not isinstance(e, ValueError) else str(e), file=sys.stderr)
+            clean.tell(f"crosscheck: {p}: {e.__class__.__name__}: {e}" if not isinstance(e, ValueError) else str(e), file=sys.stderr)
             return 2
         total.add(f)
-        clean.say(f"{p}: {f.compared} facts compared, {len(f.bad)} mismatches, {len(f.unchecked)} not checked")
+        clean.tell(f"{p}: {f.compared} facts compared, {len(f.bad)} mismatches, {len(f.unchecked)} not checked")
     for b in total.bad:
-        clean.say(f"MISMATCH {b}")
+        clean.tell(f"MISMATCH {b}")
     for u in total.unchecked:
-        clean.say(f"not checked: {u}")
-    clean.say(f"crosscheck: {total.compared} facts compared, {len(total.bad)} mismatches, {len(total.unchecked)} not checked")
+        clean.tell(f"not checked: {u}")
+    clean.tell(f"crosscheck: {total.compared} facts compared, {len(total.bad)} mismatches, {len(total.unchecked)} not checked")
     return 1 if total.bad else 0
 
 

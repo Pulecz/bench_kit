@@ -224,7 +224,7 @@ def graphics(listed=None):
         })
     windows = []
     try:
-        tree = json.loads(_run(["swaymsg", "-t", "get_tree", "-r"]))
+        tree = clean.parsed(_run(["swaymsg", "-t", "get_tree", "-r"]))
         stack = [tree]
         while stack:
             node = stack.pop()
@@ -244,7 +244,7 @@ def graphics(listed=None):
 
 def _outputs():
     try:
-        outs = json.loads(_run(["swaymsg", "-t", "get_outputs", "-r"]))
+        outs = clean.parsed(_run(["swaymsg", "-t", "get_outputs", "-r"]))
     except ValueError:
         return "?"
     return [{
@@ -545,7 +545,7 @@ def diff(a_path, b_path):
     from before D-163 does not differ by a name."""
     from .compare import flat
     names, _ = label_map.pick(None)
-    a, b = (flat(label_map.record(clean.lined(json.loads(Path(p).read_text())), names)) for p in (a_path, b_path))
+    a, b = (flat(label_map.record(clean.lined(clean.record(Path(p).read_text())), names)) for p in (a_path, b_path))
     for side in (a, b):
         side.pop("name_labels", None)
     out = [f"{k}: {a.get(k, '-')} -> {b.get(k, '-')}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
@@ -561,6 +561,7 @@ def diff(a_path, b_path):
                   if other else [])
 
 
+@clean.program
 def main(argv=None):
     """`--diff A.manifest.json B.manifest.json`: what differs between two runs' rigs. Else print the rig as a run would
     record it (no run)."""
@@ -572,9 +573,9 @@ def main(argv=None):
             clean.say("manifest: want --diff A.manifest.json B.manifest.json", file=sys.stderr)
             return 2
         try:
-            clean.say("\n".join(diff(argv[1], argv[2])) or "no difference")
+            clean.say(clean.lines(diff(argv[1], argv[2])) or "no difference")
         except (OSError, ValueError) as e:
-            clean.say(f"manifest: {e}", file=sys.stderr)
+            clean.tell(f"manifest: {e}", file=sys.stderr)
             return 2
         return 0
     s, pk = static("probe", Path.cwd(), argv=argv or sys.argv)

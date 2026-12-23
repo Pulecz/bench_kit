@@ -37,8 +37,8 @@ skipped runs again on a plain `--run` (it is not done); `--redo` reruns done chu
 owner asleep): a chunk whose checks still fail or whose command fails is recorded and the next one
 runs. The verdict file `RESULTS/RUN.verdict.md` gets one line per chunk and every compare's text.
 """
-import argparse
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -53,19 +53,22 @@ POLL_S = 30
 
 
 def log(msg):
-    clean.say(f"chunks [{time.strftime('%H:%M:%S')}]: {msg}", flush=True)
+    clean.tell(f"chunks [{time.strftime('%H:%M:%S')}]: {msg}", flush=True)
 
 
 class Run:
     def __init__(self, matrix, results, name):
-        spec = tomllib.loads(Path(matrix).read_text())
+        spec = clean.parsed(Path(matrix).read_text(), tomllib.loads)
         if name not in spec:
             raise SystemExit(f"chunks: no run {name!r} in {matrix} (have {', '.join(spec)})")
-        self.name, self.spec, self.results = name, spec[name], Path(results)
+        own = spec[name]
+        if not isinstance(own, dict) or not isinstance(own.get("chunk"), list) or not all(isinstance(c, dict) and isinstance(c.get("id"), str) for c in own["chunk"]):
+            raise SystemExit(f"chunks: {matrix}: [{name}] needs [[{name}.chunk]] tables, each with an id")
+        self.name, self.spec, self.results = name, own, Path(results)
         self.project = spec.get("project") if isinstance(spec.get("project"), str) else None
         self.state_path = self.results / f"{name}.state.json"
         self.verdict_path = self.results / f"{name}.verdict.md"
-        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {"chunks": {}, "marks": []}
+        self.state = clean.record(self.state_path.read_text()) if self.state_path.exists() else {"chunks": {}, "marks": []}
 
     def save(self):
         self.results.mkdir(parents=True, exist_ok=True)
@@ -77,7 +80,7 @@ class Run:
         with open(self.verdict_path, "a") as fh:
             if new:
                 fh.write(f"# {self.name} - verdicts\n\n{clean.text(self.spec.get('note', ''))}\n\n")
-            fh.write(f"- {time.strftime('%Y-%m-%d %H:%M')} {clean.text(line)}\n")
+            fh.write(f"- {time.strftime('%Y-%m-%d %H:%M')} {clean.line(clean.text(line))}\n")
             if body:
                 fh.write("\n```\n" + clean.text(body).rstrip() + "\n```\n\n")
 
@@ -85,19 +88,19 @@ class Run:
         return sorted(str(p) for p in self.results.glob(f"*-{self.name}-{chunk_id}.csv"))
 
     def status(self):
-        clean.say(f"{self.name}: {self.spec.get('note', '')}")
+        clean.tell(f"{self.name}: {self.spec.get('note', '')}")
         left = 0
         for c in self.spec["chunk"]:
             s = self.state["chunks"].get(c["id"])
             est = c.get("estimate_min", 0) + c.get("pause_before_min", 0)
             if s:
-                clean.say(f"  {c['id']:16} {s['result']:8} {s['finished']}, {s.get('minutes', 0)} min" + (f"  {s['note']}" if s.get("note") else ""))
+                clean.tell(f"  {c['id']:16} {s['result']:8} {s['finished']}, {s.get('minutes', 0)} min" + (f"  {s['note']}" if s.get("note") else ""))
             else:
                 left += est
-                clean.say(f"  {c['id']:16} left     ~{est} min")
+                clean.tell(f"  {c['id']:16} left     ~{est} min")
         for m in self.state.get("marks", []):
-            clean.say(f"  MARK: {m}")
-        clean.say(f"  about {left} min left")
+            clean.tell(f"  MARK: {m}")
+        clean.tell(f"  about {left} min left")
 
 
 def checks_ok(kwargs, max_wait_min):
@@ -173,7 +176,7 @@ def _run_todo(run, todo, keep_going, max_wait_min, cwd, project):
             continue
         tag = f"{run.name}-{cid}"
         argv = list(run.spec["command"]) + list(c.get("args", [])) + ["--tag", tag]
-        log(f"chunk {cid} (~{c.get('estimate_min', '?')} min): {' '.join(argv)}")
+        log(f"chunk {cid} (~{c.get('estimate_min', '?')} min): {shlex.join(argv)}")
         with disturb.Monitor(cpus=rig.bench_cpus()[0]) as mon:
             a = mon.mark()
             rc = subprocess.run(argv, cwd=cwd).returncode
@@ -200,9 +203,10 @@ def _run_todo(run, todo, keep_going, max_wait_min, cwd, project):
     return rc_all
 
 
+@clean.program
 def main(argv=None, defaults=None):
     d = defaults or {}
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = clean.Parser(description=__doc__.splitlines()[0])
     ap.add_argument("--matrix", default=d.get("matrix"), required="matrix" not in d)
     ap.add_argument("--results", default=d.get("results"), required="results" not in d)
     ap.add_argument("--status", metavar="RUN")

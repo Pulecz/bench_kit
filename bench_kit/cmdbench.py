@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import labels as label_map
-from . import clean, manifest, marker, pagecache, results
+from . import clean, manifest, marker, ownership, pagecache, results
 from . import sweep as _sweep
 from .probes import cmd, disturb
 
@@ -58,7 +58,7 @@ class Contender:
 
 
 def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=False, env=None, header=None,
-        log=clean.say, sweep=None, monitor=True, floor_n=10, cpus=None, cache=None, labels=None, **static_kw):
+        log=clean.tell, sweep=None, monitor=True, floor_n=10, cpus=None, cache=None, labels=None, **static_kw):
     """Runs 1..runs (0..runs with `first`: run 0 is reported as `<label>-first`) of every contender,
     round-robin. Each launch gets a fresh work dir under `scratch` (default: beside the CSV). `sweep`: the
     space the contenders came from (`sweep.contenders`), recorded in the manifest as `sweep` (D-018). `monitor`:
@@ -85,7 +85,10 @@ def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=Fal
     static_kw["redact"] = {**(static_kw.get("redact") or {}), **{p: f"corpus:{label}" for p in hidden}}
     csv_path = Path(csv_path)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
-    scratch = Path(scratch or csv_path.parent / "cmdbench-work").resolve()
+    scratch = Path(scratch or csv_path.parent / "cmdbench-work")
+    if why := ownership.made(scratch):  # a directory of each launch is made in it, and deleted
+        raise SystemExit(f"cmdbench: the scratch {why}")
+    scratch = scratch.resolve()
     files = [p for p in corpus.rglob("*") if p.is_file()]
     total = sum(p.stat().st_size for p in files)
     head = {"date": time.strftime("%Y-%m-%d"), "corpus": label, "corpus_bytes": total, "corpus_files": len(files),
@@ -100,7 +103,6 @@ def run(contenders, corpus, label, runs, csv_path, repo, scratch=None, first=Fal
     head.update(header or {})
     with marker.hold("timed", static_kw.get("project", "cmdbench"), f"cmdbench {label} ({len(contenders)} contenders x {runs} runs)"):
         if floor_n:
-            scratch.mkdir(parents=True, exist_ok=True)
             fl = cmd.floor(floor_n, cwd=scratch, env=env)
             head.update(floor_n=fl["n"], true_floor_wall_ms=fl["wall_ms"], true_floor_cpu_ms=fl["cpu_ms"])
             log(f"cmdbench: launch floor ({fl['n']} x true): wall {fl['wall_ms']:.2f} ms, cpu {fl['cpu_ms']:.2f} ms")

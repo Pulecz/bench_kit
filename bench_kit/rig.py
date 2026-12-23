@@ -54,7 +54,17 @@ from . import clean, loadcheck, marker, ownership, procfs, vklayers
 
 CONF = Path(__file__).resolve().parent / "conf"
 SENTINEL = ".bench-kit-scratch"
-REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def _real_home():
+    """The user's HOME by the user database, or, for a user it does not know (some containers), by the environment."""
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return Path(os.environ.get("HOME") or "/")
+
+
+REAL_HOME = _real_home()
 # Every contender runs in its own empty network namespace (unda: strawberry fetched lyrics on its
 # own). Loopback is brought up (termusic's TUI talks to its own server over 127.0.0.1), then every
 # capability is dropped before the program starts: the owner's uid with none, no network but itself.
@@ -66,28 +76,42 @@ DROP = ("PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER", "PULSE_COOKIE
         "I3SOCK", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
         "XDG_CACHE_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "JACK_DEFAULT_SERVER", "ALSA_CONFIG_PATH",
         "GNOME_KEYRING_CONTROL", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DESKTOP_STARTUP_ID")
-# Held back from a contender (D-164): a variable named like a credential, or like the place of one, and one whose value shows it:
-# a URL with anything before an `@` (a password can hold any character, and a token can stand alone there), the same without its
-# scheme under a name of that kind (`user:pw@proxy:3128`), a private key, or a token of a service that marks its own.
-SECRET = re.compile(r"TOKEN|SECRET|(?<!BY)(?<!COM)PASS(?!TH|IVE|AGE|PORT)|CREDENTIAL|BEARER|COOKIE|AUTH(?!OR)|(?<!MON)(?<!TUR)KEY(S|FILE)?(_|$)|"
-                    r"(?<!OLD)(?<!^)PWD$|PW$|_PAT$|NETRC|DSN|WEBHOOK|JWT|OTP(_|$)", re.I)
-SECRET_VALUE = re.compile(r"://\S*@|^(?:[Bb]earer|[Bb]asic) +\S{8}|-----BEGIN [A-Z ]*PRIVATE KEY|(?<![A-Za-z0-9])(gh[a-z]_|github_pat_|glpat-|xox[a-z]-|sk-[A-Za-z]*-?|npm_|pypi-|hf_|"
-                          r"AKIA|ASIA|AIza|eyJ[A-Za-z0-9_-]*\.eyJ)[A-Za-z0-9_-]{12}")
-SECRET_ADDRESS = re.compile(r"PROXY|URL|URI|CONN|ADDR|HOST|SERVER|DATABASE", re.I), re.compile(r"[^\s:@/]*:[^\s@]+@")
+# Held back from a contender (D-164): a variable named like a credential, or like the place of one, whatever number or word follows
+# (`API_KEY2`, `DB_PWD_PROD`), and one whose value shows it.
+SECRET = re.compile(r"TOKEN|SECRET|(?<!BY)(?<!COM)PASS(?!TH|IVE|AGE|PORT|ED)|CREDENTIAL|(?<![A-Z])CREDS?(?![A-Z])|BEARER|COOKIE|AUTH(?!OR)|NETRC|DSN|WEBHOOK|JWT|"
+                    r"(API|ACCESS|PRIVATE)_?KEY|(?<!MON)(?<!TUR)KEY(S|FILE)?(?![A-Z])|(?<!OLD)(?<!^)PWD(?![A-Z])|(PW|OTP|_PAT)(?![A-Z])", re.I)
+# What a value shows it by, all of it (D-169): a private key; a login's header; a token of a service that marks its own, by the
+# service's prefix; a hook's address, which is its own password; a `name=...` in an address, an option or a connection's words, with a
+# name like a credential's.
+SECRET_VALUE = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY|PuTTY-User-Key-File|AGE-SECRET-KEY-1|(?:^|[:\"'=] ?)(?:[Bb]earer +\S{8}|[Bb]asic +[\w+/=-]{12})|(?<![A-Za-z0-9])(?:"
+    r"(?:gh[a-z]_|github_pat_|gl[a-z]{2,6}-|xox[a-z]-|xapp-|sk-[A-Za-z]*-?|[a-z]{2,5}_(?:live|test|prod)_|whsec_|SG\.|ya29\.|1//0|GOCSPX-|AIza|AKIA|ASIA|"
+    r"do[a-z]_v1_|npm_|pypi-|rubygems_|dckr_[a-z]{3}_|hf_|gsk_|nvapi-|r8_|shp[a-z]{2}_|sq0[a-z]{3}-|lin_api_|ATATT3|ATCTT3|hv[bs]\.|tskey-|glsa_|ntn_|"
+    r"PMAK-|sntry[a-z]_|figd_|dp\.[a-z]{2}\.|eyJ[A-Za-z0-9_-]{4,400}\.eyJ)[A-Za-z0-9_-]{12}|(?:SK|dapi|key-)[0-9a-f]{32})|"
+    r"hooks\.slack\.com/[a-z]+/\S|discord(?:app)?\.com/api/webhooks/\S|api\.telegram\.org/bot\S|\.webhook\.office\.com/\S")
+PARAMETER = re.compile(r"(?:^|[?&#;\s\"'])([\w.%-]{1,80})=(?=[^&\s]{6})")
+SIGNATURE = re.compile(r"(?<![A-Z])SIG(NATURE)?(?![A-Z])|SESS(ION)?_?ID", re.I)
+SECRET_ADDRESS = re.compile(r"PROXY|URL|URI|CONN|ADDR|HOST|SERVER|DATABASE", re.I)
 TOKEN = "BENCH_KIT_RT"
+STARTER = "bench-kit-rig.json"  # in the runtime dir: who started the rig, for a second run under the same name
 HOMES = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 
 
 def secret(name, value):
-    """Is this variable a credential, by its name or by what it holds?"""
-    named, address = SECRET_ADDRESS
-    return bool(SECRET.search(name) or SECRET_VALUE.search(value) or (named.search(name) and address.search(value)))
+    """Is this variable a credential, by its name or by what it holds? An address with anything before an `@` is one (a password can
+    hold any character, and a token can stand alone there), and under a name for an address the same without its scheme
+    (`user:pw@proxy:3128`)."""
+    if any(SECRET.search("_" + p) or SIGNATURE.search(p) for p in PARAMETER.findall(value)):
+        return True
+    login = "://" if not SECRET_ADDRESS.search(name) else ":"
+    return bool(SECRET.search(name) or SECRET_VALUE.search(value)
+                or any(0 <= word.find(login) < word.rfind("@") - len(login) + (login != ":") for word in value.split()))
 
 
 def log(msg):
     """`rig: HH:MM:SS msg`: a log of any run says when the rig held the machine (unda, 2026-10-11: two sessions
     spent an hour placing a rig check in time from commit times)."""
-    clean.say(f"rig: {time.strftime('%H:%M:%S')} {msg}", flush=True)
+    clean.tell(f"rig: {time.strftime('%H:%M:%S')} {msg}", flush=True)
 
 
 def comm(pid):
@@ -244,7 +268,7 @@ def display_render_node():
 def owner_display_mode(name="DP-1"):
     """The owner's output mode as a sway mode string (from the owner's own sway), or None."""
     try:
-        outs = json.loads(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True,
+        outs = clean.parsed(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True,
                                          text=True, timeout=5).stdout or "[]")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
@@ -264,8 +288,8 @@ def owner_reserved(name="DP-1"):
     D-120): read as one, it reserved one box's whole height, `gaps bottom 1600` in the rig, and every window there was
     2560x60 (journal 0156)."""
     try:
-        outs = json.loads(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True, timeout=5).stdout or "[]")
-        wss = json.loads(subprocess.run(["swaymsg", "-t", "get_workspaces", "-r"], capture_output=True, text=True, errors="replace", timeout=5).stdout or "[]")
+        outs = clean.parsed(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True, timeout=5).stdout or "[]")
+        wss = clean.parsed(subprocess.run(["swaymsg", "-t", "get_workspaces", "-r"], capture_output=True, text=True, errors="replace", timeout=5).stdout or "[]")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return 0, 0
     o = next((o for o in outs if o.get("name") == name and o.get("rect")), None)
@@ -343,12 +367,14 @@ class Rig:
         self.profile = profiles.load(profile) if isinstance(profile, (str, Path)) else profile
         self.home = REAL_HOME  # the root of watched owner paths (a test points it elsewhere)
         self.scratch = Path(scratch).resolve()
-        self._scratch_given = Path(scratch)
+        self._scratch_given = Path(os.getcwd(), scratch)  # as it was named, whatever directory this process goes to later
         self.rt = Path(f"/tmp/bench-kit-{project}-{os.getuid()}")
         self.state_file = self.scratch / "rig.json"
         self.sway_conf = self.scratch / "sway-bench.conf"
         self.load_file = self.scratch / "load.json"
         self.redact = dict(redact or {})  # {path: label}: private paths a contender's log must not name (C-19)
+        self.stays = False  # True: by hand (`tools/rig.py`): the rig outlives the process that starts it, `down` ends a live run
+        self.refused = None  # why `up` left another run's rig alone: `down` then leaves it alone too
         self.force = force  # start above the load check's bar (D-093); BENCH_KIT_FORCE=1 does the same
         self.load = None    # {"before": check, "after": check, "headroom": [...]} of the last up / down
         self._emptied = set()  # HOMEs env_for(fresh=True) emptied and no contender has used yet
@@ -379,9 +405,53 @@ class Rig:
         raise SystemExit(f"rig: {self.rt} is not this rig's: it must be a directory of yours that nobody else can open (0700). "
                          "Look who made it; the rig does not touch it")
 
+    def _starter(self):
+        """What the rig that is up under this name says of itself: its scratch, the process that started it, since when. {} when
+        nothing is up, or a kit before 0.4.10 started it."""
+        try:
+            doc = clean.parsed((self.rt / STARTER).read_text())
+        except (OSError, ValueError):
+            return {}
+        return doc if isinstance(doc, dict) else {}
+
+    def _other(self):
+        """Whose rig of this name is up and in use, in words, or None. In use: the process that started it lives and is neither this
+        one nor an ancestor of it (a bench's own children may join its rig); or `rig.py up` started it for another scratch. What
+        a run that died left behind is nobody's: `up` clears it away."""
+        doc = self._starter()
+        pid = doc.get("pid")
+        lives = isinstance(pid, int) and pid > 0 and marker.start_time(pid) == doc.get("start_time") and pid not in marker.ancestors()
+        if lives or doc.get("stays") and doc.get("scratch") != str(self.scratch) and self.our_pids():
+            return clean.text(f"since {doc.get('started')}, scratch {doc.get('scratch')}" + (f", pid {pid} ({comm(pid)})" if lives else ", by `rig.py up`"))
+        return None
+
+    def _claim(self, joined=False):
+        """This process writes itself down as the rig's: a new rig's, or one it joins whose starter is gone. Of two starts in the
+        same moment one makes the file, the other is refused."""
+        doc = self._starter()
+        if joined and marker.start_time(doc.get("pid") or 0) == doc.get("start_time", 0):
+            return  # its starter lives: this process, or one it descends from
+        f = self.rt / STARTER
+        if joined:
+            f.unlink(missing_ok=True)
+        try:
+            with open(f, "x") as out:
+                out.write(json.dumps({"scratch": str(self.scratch), "pid": os.getpid(), "start_time": marker.start_time(os.getpid()),
+                                      "started": time.strftime("%F %T"), "stays": self.stays or bool(joined and doc.get("stays"))}))
+        except FileExistsError:
+            self.refused = self._other() or "another run started it in this moment"
+            raise self._in_use() from None
+
+    def _in_use(self):
+        return SystemExit(f"rig: {self.project} is up for another run ({self.refused}); starting it again would stop that run's programs. "
+                          "Wait for it, or use another name")
+
     def _own_scratch(self):
         """The scratch, made when it is missing, or the rig stops: HOMEs, logs and the rig's state lie there, and a scratch under
-        /tmp has a name that can be guessed too. A link of this user's own may lead to it."""
+        /tmp has a name that can be guessed too. A link of this user's own may lead to it, to the same place as when the rig was
+        named: what is asked about here is what every path of the rig was built from."""
+        if (now := Path(os.path.realpath(self._scratch_given))) != self.scratch:
+            raise SystemExit(f"rig: the scratch {self._scratch_given} led to {self.scratch} and leads to {now} now")
         if why := ownership.made(self._scratch_given):
             raise SystemExit(f"rig: the scratch {why}")
 
@@ -392,8 +462,42 @@ class Rig:
         shutil.rmtree(path, ignore_errors=True)
 
     # ---------- state ----------
+    def _kept(self, path):
+        """A record of the rig's own in its scratch, or None. A power cut leaves such a file empty or half written, and `down` has to
+        work after one: it is said and counts as none."""
+        try:
+            return clean.record(path.read_text())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            log(f"{path} cannot be read and counts as none: {e}")
+            return None
+
     def state(self):
-        return json.loads(self.state_file.read_text()) if self.state_file.exists() else None
+        st = self._kept(self.state_file)
+        procs = (st or {}).get("procs", [])
+        if isinstance(procs, list) and all(isinstance(e, dict) and isinstance(e.get("pid"), int) and {"name", "cmd"} <= set(e) for e in procs):
+            return st
+        log(f"{self.state_file} is no record of a rig and counts as none")
+        return None
+
+    def _live(self):
+        """The state of the rig that is up and is this run's own, else None. The file outlives a reboot, the runtime directory does
+        not: its name is free then, and whoever takes it would serve the bus and the display that the state names."""
+        if self._own_rt() and self._starter().get("scratch", str(self.scratch)) == str(self.scratch):
+            return self.state() or {}
+        return None
+
+    def _addresses(self, st):
+        """Where a program finds the rig's parts, from `_live`: nothing without a rig, and a runtime directory that is not there."""
+        if st is None:
+            return {"XDG_RUNTIME_DIR": str(self.scratch / "no-runtime-dir")}
+        env = {"XDG_RUNTIME_DIR": str(self.rt)}
+        if st.get("gui"):
+            env.update(WAYLAND_DISPLAY=st["gui"]["wayland"], SWAYSOCK=st["gui"]["swaysock"])
+            if st["gui"].get("x11"):
+                env["DISPLAY"] = st["gui"]["x11"]
+        return env
 
     # ---------- CPU placement ----------
     def contender_cpus(self):
@@ -424,7 +528,7 @@ class Rig:
         (`vklayers`, D-139), and the BENCH_KIT_RT token. The caller's variables pass but for `DROP` and those named like a
         credential (`SECRET`, D-164; their names are in `held_back`): a contender that needs one gets it from the caller."""
         self._own_scratch()
-        runtime = self.rt if self._own_rt() else self.scratch / "no-runtime-dir"  # without a rig up nobody may make it meanwhile
+        st = self._live()
         home = self.scratch / "home" / who
         if fresh:
             if home.exists():
@@ -440,16 +544,11 @@ class Rig:
             del env[k]
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
                    XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"),
-                   XDG_RUNTIME_DIR=str(runtime), **{TOKEN: str(self.rt)})
-        st = self.state() or {}
-        if st.get("dbus"):
+                   **self._addresses(st), **{TOKEN: str(self.rt)})
+        if st and st.get("dbus"):
             env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={self.rt}/bus"
-        if st.get("audio"):
+        if st and st.get("audio"):
             env["PIPEWIRE_RUNTIME_DIR"] = str(self.rt)
-        if st.get("gui"):
-            env.update(WAYLAND_DISPLAY=st["gui"]["wayland"], SWAYSOCK=st["gui"]["swaysock"])
-            if st["gui"].get("x11"):
-                env["DISPLAY"] = st["gui"]["x11"]
         switches, self.vk_layers = vklayers.off(env)
         env.update(switches)
         return env
@@ -457,16 +556,10 @@ class Rig:
     def driver_env(self):
         """The environment for the driver's own sway / grim / vkbd calls into the rig (the driver keeps
         its own HOME)."""
-        self._own_rt()
         env = dict(os.environ)
         for k in ("WAYLAND_DISPLAY", "SWAYSOCK", "DISPLAY", "I3SOCK"):
             env.pop(k, None)
-        st = self.state() or {}
-        env["XDG_RUNTIME_DIR"] = str(self.rt)
-        if st.get("gui"):
-            env.update(WAYLAND_DISPLAY=st["gui"]["wayland"], SWAYSOCK=st["gui"]["swaysock"])
-            if st["gui"].get("x11"):
-                env["DISPLAY"] = st["gui"]["x11"]
+        env.update(self._addresses(self._live()))
         return env
 
     # ---------- processes ----------
@@ -599,7 +692,7 @@ class Rig:
         """A project's own daemon (unda's MPD) as one of the rig's: started with the rig's token,
         recorded, stopped by `down` in reverse order. `ready` = a callable that turns true once it
         serves."""
-        st = self.state()
+        st = self._live()
         if not st:
             raise SystemExit("rig: start_daemon needs the rig up")
         logs = self.scratch / "logs"
@@ -644,7 +737,8 @@ class Rig:
         MIN_FREE_PX of the height raises ValueError before sway starts (`check_reserve`, T-130). Arguments left out come from
         the profile (else dbus on, audio and gui off, the owner's bar). Under `driver = "other"` the
         driver moves to its CPUs first, so the daemons follow it. `watch` adds owner paths to the
-        profile's. Idempotent: a rig already up with the same parts is kept."""
+        profile's. Idempotent: a rig already up with the same parts is kept.
+        One that another live run started under this name is refused, with `force` too (D-168)."""
         pr = self.profile
         dbus = (pr.dbus if pr else True) if dbus is None else dbus
         audio = (pr.audio if pr else False) if audio is None else audio
@@ -657,7 +751,11 @@ class Rig:
         paths = sorted(set(pr.watch if pr else []) | set(watch))
         self._own_scratch()
         st, there = self.state(), self._own_rt()
+        self.refused = self._other() if there else None
+        if self.refused:  # with `force` too: that is for a busy box, not for another run's programs
+            raise self._in_use()
         if st and there and all(self.alive(e) for e in st["procs"]) and bool(st.get("gui")) == gui and bool(st.get("audio")) == audio:
+            self._claim(joined=True)
             self._mark(st)
             return st
         if there or st:
@@ -675,6 +773,7 @@ class Rig:
             log(f"load check above the bar, forced: {loadcheck.text(before)}")
         if not self._own_rt():  # there still: ours, with something the removal could not take (a mount)
             self.rt.mkdir(mode=0o700)
+        self._claim()
         logs = self.scratch / "logs"
         logs.mkdir(exist_ok=True)
         st = {"rt": str(self.rt), "procs": [], "dbus": False, "audio": False, "gui": None,
@@ -777,7 +876,7 @@ class Rig:
         also appended to `load["headroom"]` and load.json. A driver calls it before each run."""
         st = self.state() or {}
         if self.load is None:  # a driver in another process than the one that ran up()
-            self.load = json.loads(self.load_file.read_text()) if self.load_file.exists() else {"headroom": []}
+            self.load = self._kept(self.load_file) or {"headroom": []}
         try:
             return self._headroom("run", bool(st.get("gui")))
         finally:
@@ -787,13 +886,17 @@ class Rig:
         """Contenders and helpers (the sweep), then the daemons in reverse order, then a leftover sway
         (by socket, or comm + this config path). Returns how many processes are left. With watched
         owner paths, a change since `up` raises after the teardown (`check=False`: only logged). The load check's
-        second reading (D-093) is taken first, unless `quiet`."""
+        second reading (D-093) is taken first, unless `quiet`. Another live run's rig is left alone (D-168)."""
+        same = self._starter().get("scratch", str(self.scratch)) == str(self.scratch)
+        if other := self.refused or (None if self.stays and same else self._other()):
+            log(f"{self.project} is another run's rig ({other}): left alone")
+            return 0
         st = self.state() or {"procs": []}
         if st.get("load_before") and not quiet:
             # D-093, record only: the rig's own processes are ours until they are stopped below
             after = loadcheck.check(cpus=self.contender_cpus(), roots=[e["pid"] for e in st["procs"]])
             if self.load is None and self.load_file.exists():  # `rig.py down` in another process
-                self.load = json.loads(self.load_file.read_text())
+                self.load = self._kept(self.load_file)
             kept = (self.load or {}).get("headroom") or []
             down_hr = loadcheck.headroom(display_render_node() if st.get("gui") else None)
             down_hr["phase"] = "down"  # record only
@@ -818,7 +921,8 @@ class Rig:
             log(f"down ({left} processes left)")
         snap = self.scratch / "watch.json"
         if snap.exists():
-            changed = watch_diff(json.loads(snap.read_text()), watch_snapshot(st.get("watch", []), self.home))
+            before = self._kept(snap)
+            changed = [] if before is None else watch_diff(before, watch_snapshot(st.get("watch", []), self.home))
             snap.unlink()
             if changed:
                 msg = f"the owner's watched paths changed during the run: {', '.join(changed)}"
@@ -841,10 +945,10 @@ def port_open(port):
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+@clean.program
 def main(argv=None):
-    import argparse
-
-    ap = argparse.ArgumentParser(description="bench_kit rig: up / down / status / env for a project's scratch")
+    
+    ap = clean.Parser(description="bench_kit rig: up / down / status / env for a project's scratch")
     ap.add_argument("cmd", choices=["up", "down", "status", "env"])
     ap.add_argument("--project", required=True)
     ap.add_argument("--scratch", required=True)
@@ -854,6 +958,7 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true", help="start above the load check's bar (D-093)")
     a = ap.parse_args(argv)
     r = Rig(a.project, a.scratch, force=a.force)
+    r.stays = True
     if a.cmd == "up":
         st = r.up(gui=a.gui, audio=a.audio)
         clean.say(r.status())

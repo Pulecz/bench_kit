@@ -10,6 +10,7 @@ reported under its own condition, never mixed with the warm ones.
 """
 import csv
 import re
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
@@ -25,33 +26,42 @@ def _plain(v):
     return clean.line(v) if isinstance(v, str) else v
 
 
-BAR = re.compile(r"#\s*(tolerance|deterministic)\s*:", re.I)  # a header line that says how a metric is judged
+GUARDS = ("tolerance", "deterministic", "fit", "capture", "frame")  # the header lines that say how a metric is judged
+GUARD = re.compile(rf"[#\s]*(?:{'|'.join(GUARDS)})s?\s*(?:[:=]|\s[^:]*=|$)", re.I)  # `# tolerance of the box: ...` is none
+BREAK = re.compile("[\v\f\x1c-\x1e\x85\u2028\u2029](?=\\s*#)")  # an editor shows a line of its own there, a file does not have one
 
 
 def load(path):
-    header, rows, bars = {}, [], []
+    """(header, rows) of a results CSV. A guard has to stand once above the rows, as `# name: ...` in small letters. Every line that
+    begins with a guard's name in some other form (capitals, a plural, `=` for the colon) is an error, for it guards nothing. Of
+    another name given twice both values are kept."""
+    header, rows, guards, wrong = {}, [], [], []
 
     def data(fh):
+        above = True
         for line in fh:
-            if not line.startswith("#"):
+            text = line.lstrip()
+            if above and not text:
+                continue
+            if text[:1] != "#":
+                above = False
                 yield line
-            elif bar := BAR.match(line):
-                bars.append(bar[1].lower())
+                continue
+            for part in BREAK.split(text):
+                k, colon, v = part.strip()[1:].partition(":")
+                k, v = _plain(k).strip(), _plain(v).strip()
+                if GUARD.match("".join(c for c in unicodedata.normalize("NFKC", _plain(part).strip()) if c.isprintable() and unicodedata.category(c) != "Cf")):
+                    (guards if above and colon and k in GUARDS else wrong).append(k)
+                if above and colon:
+                    header[k] = v if header.get(k, v) == v else f"{header[k]}; {v}"
 
-    with open(path, newline="") as fh:
-        for line in fh:
-            if not line.startswith("#"):
-                break
-            if ":" in line:
-                k, v = line[1:].split(":", 1)
-                header[_plain(k.strip())] = _plain(v.strip())
-        fh.seek(0)
+    with open(path, newline="", encoding="utf-8-sig") as fh:  # a table program puts a mark in front, and the first line was lost
         for r in csv.DictReader(data(fh)):
             r = {_plain(k): _plain(v) for k, v in r.items()}
             if "contender" not in r and "viewer" in r:
                 r["contender"] = r["viewer"]
             rows.append(r)
-    if lost := sorted({b for b in bars if bars.count(b) > 1 or b not in header}):
+    if lost := sorted({g for g in guards if guards.count(g) > 1}.union(wrong)):
         raise ValueError(f"{Path(path).name}: `# {lost[0]}:` has to stand once, in small letters, above the rows: another one would be lost, "
                          f"and its metrics judged by the general bar")
     return header, rows

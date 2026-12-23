@@ -40,7 +40,7 @@ def load(path=None):
     """(regex, labels, labels as package names) of the map's names to replace, one group of the regex per name, the longest
     name first; None when there is no map, or no name in it to replace."""
     given = path or os.environ.get("PUBLIC_RELEASE_LABELS")
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"))
     path = Path(given or config / "public_release_standard" / "labels.tsv")
     try:
         lines = path.read_text(errors="replace").splitlines()

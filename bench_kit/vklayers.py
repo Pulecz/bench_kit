@@ -18,9 +18,10 @@ them, on every box the same.
   stays on: HOME, NODE_OPTIONS, and ELECTRON_DISABLE_SANDBOX too, so "DISABLE" anywhere in the name is not enough.
 - A bench that measures a layer takes its variable out of the environment again: `record["off"]` names it.
 """
-import json
 import re
 from pathlib import Path
+
+from . import clean
 
 KEEP = ("VK_LAYER_MESA_device_select",)
 SUB = "vulkan/implicit_layer.d"
@@ -49,7 +50,7 @@ def layers(env):
     for d in dirs(env):
         for f in sorted(d.glob("*.json")) if d.is_dir() else [d] if d.suffix == ".json" and d.is_file() else []:
             try:
-                doc = json.loads(f.read_text())
+                doc = clean.parsed(f.read_text())
                 for one in doc["layers"] if "layers" in doc else [doc["layer"]]:
                     out.append((str(one["name"]), {str(k): str(v) for k, v in (one.get("disable_environment") or {}).items()}))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
