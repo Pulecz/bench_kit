@@ -1,6 +1,6 @@
 # CLAUDE.md - bench_kit (public)
 
-Standard: llm_slop_rules v2.36.0
+Standard: llm_slop_rules v2.38.0
 
 Guidance for LLM sessions in this repo. Read `README.md`, `TRUST.md`, `DESIGN.md` sections 1-4 and its decisions
 ledger, and the newest `JOURNAL.md` entries.
