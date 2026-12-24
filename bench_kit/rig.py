@@ -472,11 +472,18 @@ class Rig:
     def _own_scratch(self):
         """The scratch, made when it is missing, or the rig stops: HOMEs, logs and the rig's state lie there, and a scratch under
         /tmp has a name that can be guessed too. A link of this user's own may lead to it, to the same place as when the rig was
-        named: what is asked about here is what every path of the rig was built from."""
+        named: what is asked about here is what every path of the rig was built from. It is closed to others (0700), also one that was
+        there: that one directory, nothing in it (D-173)."""
         if (now := Path(os.path.realpath(self._scratch_given))) != self.scratch:
             raise SystemExit(f"rig: the scratch {self._scratch_given} led to {self.scratch} and leads to {now} now")
-        if why := ownership.made(self._scratch_given) or ownership.planted(self.scratch):
+        if why := ownership.made(self._scratch_given, mode=0o700):
             raise SystemExit(f"rig: the scratch {why}")
+        if not ownership.close(self.scratch):
+            raise SystemExit(f"rig: the scratch {self.scratch} stays open to others: its disk keeps no modes. Name one on another disk")
+        if why := ownership.planted(self.scratch):
+            raise SystemExit(f"rig: the scratch {why}")
+        for name in ("home", "logs"):  # whatever the umask says: the next look finds no directory of the rig's own open
+            (self.scratch / name).mkdir(mode=0o700, exist_ok=True)
 
     def scratch_rmtree(self, path):
         path = Path(path).resolve()

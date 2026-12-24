@@ -17,7 +17,7 @@ ROWS = 10000
 # the mark compare.py prints -> the second judge's words
 WORDS = {"FLAG": "FLAG", "iqr ": "inside the spread", "    ": "same", "tol ": "same", "det ": "same", "skip": "skip",
          "cap ": "capture moved", "cap?": "no capture", "frm?": "many frames", "frm ": "same frames", "fit ": "wrong picture", "fit?": "no fit", "n<5": "few",
-         "only A": "only A", "only B": "only B"}
+         "only A": "only A", "only B": "only B", "bar?": "unsaid"}
 METRICS = (("open_t_image", "ms"), ("next_step", "ms"), ("idle_cpu", "%"), ("load_cpu", ""), ("rss", "kB"), ("wall", "s"),
            ("last_t_map", ""), ("decode_ms", ""), ("items", ""), ("energy", "J"), ("ratio", "x"), ("foreign_gpu_mean", "share"),
            ("capture_ms", "ms"), ("shown", "ratio"))
@@ -80,18 +80,19 @@ def write_pair(rng, d, i, rows):
                 ok = rng.random()
                 side.append(f"{who},1,{cond},{metric},{unit},{run},{'' if ok > 0.995 else v},{'no' if ok < 0.01 else 'yes'},\n")
     paths = []
-    for name, lines in zip("ab", text):
+    other = [h.replace(": open_t_image, ", ": ") if rng.random() < 0.05 else h for h in heads if rng.random() > 0.05]  # now and then side B says less
+    for name, lines, said in zip("ab", text, rng.sample((heads, other), 2)):
         rng.shuffle(lines)
         paths.append(d / f"{i}{name}.csv")
-        paths[-1].write_text("".join(heads) + HEAD + "".join(lines))
+        paths[-1].write_text("".join(said) + HEAD + "".join(lines))
     return [paths[0]], [paths[1]], skip
 
 
 def both_judges(a, b, skip):
     """Every row of a pair by both judges: [(key, compare.py's row in the second judge's words, the second's row)]."""
-    cap, frame, fit = compare.header_capture(a + b), compare.header_frame(a + b), compare.header_fit(a + b)
+    holds, alone = compare.what_holds(a, b)
     first = {(r["metric"], r["contender"], r["cond"]): r
-             for r in compare.judge(compare.load_side(a), compare.load_side(b), skip, capture=cap, frame=frame, fit=fit)}
+             for r in compare.judge(compare.load_side(a), compare.load_side(b), skip, alone=alone, **holds)}
     other = second.judge(second.Side(a), second.Side(b), skip)
     assert set(first) == set(other), set(first) ^ set(other)
     return [(k, {"verdict": WORDS[r["mark"]], "flagged": r["flagged"], "comparable": r["comparable"], "na": len(r["va"]),

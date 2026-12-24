@@ -14,6 +14,7 @@ import re
 import resource
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -453,12 +454,7 @@ class Files(unittest.TestCase):
         log = self.d / "r.csv.before-run.log"
         log.symlink_to(behind)
         args = ["--page", "p=http://h/p", "--engines", "chromium", "--runs", "1", "--out", str(out), "--no-monitor", "--repo", str(REPO)]
-        lstat = os.lstat
-
-        def anothers(path, *a, **kw):  # the link is another user's
-            st = lstat(path, *a, **kw)
-            return os.stat_result((*st[:4], 12345, *st[5:])) if Path(path) == log else st
-        with mock.patch.dict(browserbench.DRIVERS, {"chromium": Fake}, clear=True), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(os, "lstat", anothers):
+        with mock.patch.dict(browserbench.DRIVERS, {"chromium": Fake}, clear=True), contextlib.redirect_stdout(io.StringIO()), self.theirs(log):
             self.assertEqual(browserbench.main(args), 0)
             self.assertEqual(behind.read_text(), text)
             with self.assertRaises(OSError):
@@ -643,12 +639,71 @@ class Files(unittest.TestCase):
 
     def theirs(self, *paths):
         """These places read as another user's."""
-        real, names = os.lstat, {str(p) for p in paths}
+        real, handle, names = os.lstat, os.fstat, {str(p) for p in paths}
 
         def lstat(path, **kw):
             st = real(path, **kw)
             return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1, st_gid=st.st_gid) if str(path) in names else st
-        return mock.patch.object(ownership.os, "lstat", lstat)
+
+        def fstat(fd):  # a link that was opened itself
+            st = handle(fd)
+            theirs = stat.S_ISLNK(st.st_mode) and any(os.path.samestat(st, real(p)) for p in names if os.path.lexists(p))
+            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1, st_gid=st.st_gid) if theirs else st
+        return mock.patch.multiple(ownership.os, lstat=lstat, fstat=fstat)
+
+    def test_a_link_is_asked_and_followed_as_one(self):
+        """Its owner was asked by name and the file opened by name again: swapped in between, another file was written (auditer's finding
+        dfb91168)."""
+        mine, behind, link = self.d / "mine", self.d / "behind", self.d / "link"
+        for how in (ownership.own, ownership.closed):
+            mine.write_text("")
+            behind.write_text("kept")
+            link.symlink_to("mine")  # from the link's own directory
+
+            def then_swapped(call):
+                def swaps(*a, **k):
+                    got = call(*a, **k)
+                    link.unlink()
+                    link.symlink_to(behind)
+                    return got
+                return swaps
+            with mock.patch.multiple(ownership.os, **{name: then_swapped(getattr(os, name)) for name in ("lstat", "readlink")}), open(link, "w", opener=how) as fh:
+                fh.write("x")
+            self.assertEqual((mine.read_text(), behind.read_text()), ("x", "kept"), how)
+            link.unlink()
+        r, w = os.pipe()  # `>(cmd)` of a shell: a link of the kernel's, whose text is no path
+        with open(r) as out:
+            with open(f"/dev/fd/{w}", "w", opener=ownership.own) as fh:
+                fh.write("x")
+            os.close(w)
+            self.assertEqual(out.read(), "x")
+
+    def test_the_scratch_is_closed(self):
+        """With the umask's mode another user of a shared group could put a `.config` into a contender's HOME (auditer's finding d3805642).
+        The owner, 2026-12-24: the rig closes the directory it was given by itself, and touches nothing in it (D-173)."""
+        mode = lambda p: p.stat().st_mode & 0o777  # noqa: E731
+        self.addCleanup(os.umask, os.umask(0o002))
+        r = rig.Rig("kittest-new", self.d / "a/scratch")
+        r.env_for("x")
+        self.assertEqual((mode(r.scratch), mode(r.scratch / "home")), (0o700, 0o700))
+        r = rig.Rig("kittest-there", self.d / "scratch")
+        for p, m in ((".", 0o755), ("home", 0o755), ("corpus", 0o550)):
+            (r.scratch / p).mkdir(parents=True, exist_ok=True)
+            (r.scratch / p).chmod(m)
+        (r.scratch / "f").write_text("")
+        (r.scratch / "f").chmod(0o666)
+        with contextlib.redirect_stdout(io.StringIO()):
+            r.status(), r.down()
+        self.assertEqual(mode(r.scratch), 0o755)  # who only looks changes nothing
+        r.env_for("x")
+        self.assertEqual([mode(r.scratch / p) for p in (".", "home", "corpus", "f")], [0o700, 0o755, 0o550, 0o666])
+        (r.scratch / "home").chmod(0o777)
+        with self.assertRaisesRegex(SystemExit, "holds 'home', a directory that others can write to"):
+            r.env_for("x")
+        (r.scratch / "home").chmod(0o755)
+        with mock.patch.object(ownership.os, "fchmod"), self.assertRaisesRegex(SystemExit, "stays open to others"):  # a disk without modes
+            r.scratch.chmod(0o755)
+            r.env_for("x")
 
     def test_every_step_of_the_way_is_looked_at(self):
         """auditer's: /tmp/a led to /tmp/open/b, and that to /tmp/good; whoever can write to /tmp/open can turn `b`."""
@@ -947,26 +1002,40 @@ class Files(unittest.TestCase):
 
     def test_a_version_without_end(self):
         """All that the program printed in 20 s was kept, and what it had started stayed behind."""
-        prog, pid = self.d / "prog", self.d / "pid"
+        prog, up, child = self.d / "prog", self.d / "up", self.d / "child"
+        shutil.copy(shutil.which("sleep"), child)  # found by this path: its number is another one inside its own process namespace
+
+        def left():
+            def runs(p):
+                try:
+                    return str(child).encode() in p.read_bytes()
+                except OSError:
+                    return False
+            return [p for p in Path("/proc").glob("[0-9]*/cmdline") if runs(p)]
 
         def asked(script):
+            up.unlink(missing_ok=True)
             with open(os.open(prog, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o755), "w") as fh:
                 fh.write("#!/bin/sh\n" + script)
             return manifest.build_record(prog)["version"]
         t0, before = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         self.assertEqual(asked("exec cat /dev/zero"), "? (over 64 KB)")
         self.assertLess(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before, 50_000)
-        child = f"sleep 60 & echo $! > {pid}\n"
-        self.assertEqual(asked(f"{child}exec cat /dev/zero"), "? (over 64 KB)")
-        self.assertTrue(gone(int(pid.read_text())))
-        self.assertLess(time.monotonic() - t0, 10)
-        with mock.patch.object(manifest, "VERSION_S", 1.0):
-            for script in (f"{child}echo 1.2; wait", f"{child}echo 1.2", f"{child}exec >&-; wait"):  # it hangs; a child keeps its output open; it says nothing more
-                self.assertEqual(asked(script), "? (TimeoutExpired)")
-                self.assertTrue(gone(int(pid.read_text())), script)
-        self.assertEqual([asked(s) for s in ("printf 'v 1\\r\\nb\\n\\n'", "echo 1.2; exit 3", f"sleep 60 > /dev/null & echo $! > {pid}; echo 1.2", "head -c 65536 /dev/zero | tr '\\0' x")],
-                         ["v 1\nb", "? (exit 3)", "1.2", "x" * 65536])
-        self.assertTrue(gone(int(pid.read_text())))
+        for how in ("", "setsid "):  # one in a session of its own got away (auditer's finding 76115f75)
+            starts = f"{how}sh -c ': > {up}; exec {child} 60' & until [ -e {up} ]; do :; done\n"
+            quiet = starts.replace("60' &", "60' > /dev/null &")
+            self.assertEqual(asked(f"{starts}exec cat /dev/zero"), "? (over 64 KB)")
+            wait_until(lambda: not left())
+            self.assertLess(time.monotonic() - t0, 10)
+            with mock.patch.object(manifest, "VERSION_S", 1.0):
+                for script in (f"{starts}echo 1.2; wait", f"{quiet}exec >&-; wait"):  # it hangs; it says nothing more
+                    self.assertEqual(asked(script), "? (TimeoutExpired)")
+                    wait_until(lambda: not left())
+            for script in (starts, quiet):  # it ends, and with it a child that would keep its output open
+                self.assertEqual(asked(f"{script}echo 1.2"), "1.2")
+                wait_until(lambda: not left())
+        self.assertEqual([asked(s) for s in ("printf 'v 1\\r\\nb\\n\\n'", "echo 1.2; exit 3", "head -c 65536 /dev/zero | tr '\\0' x")],
+                         ["v 1\nb", "? (exit 3)", "x" * 65536])
 
     def test_the_kernels_command_line(self):
         line = ("BOOT_IMAGE=/vmlinuz root=UUID=11-22 rw resume=/dev/mapper/swap cryptdevice=UUID=33:root rd.luks.name=44=home ip=10.0.0.1::x "
@@ -1286,7 +1355,7 @@ class Text(unittest.TestCase):
         def write(path, value, *head):
             path.write_text("\n".join([*head, ",".join(results.FIELDS), *(f"p,1,c,{m},ms,{r},{v},yes," for m, v in (("m", value), ("k", 50), ("cap", 1), ("ncc", 0.99)) for r in range(1, 7))]) + "\n")
             return path
-        for what, bar in (("tolerance", "m=1e99"), ("fit", "ncc 0.5: m"), ("capture", "cap: m"), ("capture", "m: nosuch"), ("frame", "1000: m")):
+        for what, bar in (("tolerance", "m=1e99"), ("fit", "ncc 0.5: m"), ("capture", "cap: m"), ("capture", "m: nosuch"), ("frame", "1000: m"), ("deterministic", "m")):
             write(fast, 100)
             write(slow, 500, f"# {what}: {bar}")
             for a, b, side in ((fast, slow, "B"), (slow, fast, "A")):
@@ -1308,6 +1377,33 @@ class Text(unittest.TestCase):
             self.assertEqual(parity.main([str(fast), "--", str(slow)]), 3)
             self.assertNotEqual(parity.main([str(fast), "--", str(slow), "--frame", "1000: m"]), 3)
 
+    def test_no_header_line_of_one_side_skips_a_metric(self):
+        """`# capture: m: zzz` in one file made m a skipped metric, in that pair and in every later one, and SKIP was asked before FAIL: a
+        metric that pair 1 had flagged passed (auditer's finding a0b8ecfe, D-174)."""
+        def write(name, m, *head, runs=6):
+            path = self.d / name
+            path.write_text("\n".join([*head, ",".join(results.FIELDS), *(f"p,1,c,{x},ms,{r},{v},yes," for x, v in (("m", m), ("k", 50)) if v for r in range(runs))]) + "\n")
+            return [path]
+        def of(*pairs, **own):
+            per = parity.verdict(pairs, **own)
+            return per["m"]["status"], parity.status(per)
+        fast, slow, line, bad = write("fast.csv", 100), write("slow.csv", 500), "# capture: m: zzz", ("NOT COMPARABLE", "NOT COMPARABLE")
+        for gone in (write("gone.csv", None), write("gone2.csv", None, line)):  # no value of m on side B
+            self.assertEqual(of((fast, gone)), bad)
+        said, both = write("said.csv", 100, line), write("both.csv", 100, line)
+        for pairs in ([(fast, slow), (fast, said)], [(fast, said), (fast, slow)], [(fast, slow), (both, said)], [(both, said), (fast, slow)]):
+            self.assertEqual(of(*pairs), ("FAIL", "FAIL"), pairs)
+        self.assertEqual(of((fast, fast), (fast, gone)), bad)  # that pair has no row of m with both sides, and they still disagree
+        self.assertEqual(of((both, said)), ("SKIP", "PASS"))  # the controls: what both say, and what the caller says, holds
+        self.assertEqual(of((fast, slow), skip=["m"]), ("SKIP", "PASS"))
+        self.assertEqual(compare.report(fast, gone)["status"], "PASS")  # k is alike; what one side alone measured is judged by nobody
+        one, other, none = write("one.csv", 100, runs=1), write("other.csv", 100, "# deterministic: m, k", runs=1), {"m", "k"}
+        self.assertEqual((compare.report(one, other)["status"], of((one, other))), ("NOT COMPARABLE", bad))  # one run a side was enough
+        self.assertEqual((compare.report(one, other, deterministic=none)["status"], of((one, other), deterministic=none)), ("PASS", ("PASS", "PASS")))
+        self.assertEqual(compare.report(other, other)["status"], "PASS")
+        rows = compare.judge(compare.load_side(one), compare.load_side(other))  # nor by the way of a caller of `judge`
+        self.assertEqual({r["mark"] for r in rows}, {"n<5"})
+
     def test_the_two_sides_say_another_thing_of_a_metric(self):
         """With `# fit: ncc 0.95: m` in one file and 0.99999 in the other the higher one held for both, and took a program out that was
         five times slower: PASS (D-171)."""
@@ -1325,8 +1421,7 @@ class Text(unittest.TestCase):
                 got = compare.report([a], [b])
                 self.assertEqual((got["status"], got["flagged"]), ("NOT COMPARABLE", 0), got["text"])
                 self.assertIn(f"`# {what}:` says one thing in side A's files and another in side B's", got["text"])
-                with mock.patch.object(compare, "one_sided", lambda *a, **k: {}):  # the control: five times slower, and nothing is flagged
-                    seen.add(compare.report([a], [b])["status"])
+                seen.add(compare.report([a], [b], **{what: right})["status"])  # the control: with one side's word five times slower is not flagged
                 self.assertEqual(parity.verdict([([a], [b])])["m"]["status"], "NOT COMPARABLE", (left, right))
                 self.assertEqual(compare.report([a], [b], **{what: mine})["status"], "FAIL", (left, right))  # the caller's word is not added to theirs
                 self.assertEqual(parity.verdict([([a], [b])], **{what: mine})["m"]["status"], "FAIL", (left, right))
@@ -1334,10 +1429,9 @@ class Text(unittest.TestCase):
             write(a, 100, f"# {what}: {one}")
             self.assertNotIn("bar?", compare.report([a], [b])["text"])
         self.assertIn("PASS", seen)
-        self.assertEqual(compare.header_fit([a, b], "ncc 0.5: k"), {"k": ("ncc", 0.5)})
-        self.assertEqual(compare.header_capture([a, b], "cap2: k"), {"cap": {"m"}, "cap2": {"k"}})
-        self.assertEqual(compare.header_capture([a, b], "m: k"), {"cap": set(), "m": {"k"}})
-        self.assertEqual(compare.header_capture([a, b], "k: cap"), {"k": {"cap"}})
+        self.assertEqual(compare.what_holds([a], [b], fit="ncc 0.5: k")[0]["fit"], {"k": ("ncc", 0.5)})
+        for mine, want in (("cap2: k", {"cap": {"m"}, "cap2": {"k"}}), ("m: k", {"cap": set(), "m": {"k"}}), ("k: cap", {"k": {"cap"}})):
+            self.assertEqual((compare.what_holds([a], [b], capture=mine)[0]["capture"], compare.header_capture([a, b], mine)), (want, want))
         for one, other in (("s", "ms"), ("ms", "s")):  # 3 ms are nothing; 3 s are five times as long
             write(a, 0.5, unit=one)
             write(b, 2.5, unit=other)
@@ -1531,10 +1625,8 @@ class Pages(unittest.TestCase):
             self.assertEqual(browserbench._public(url), kept, url)
         t0 = time.monotonic()
         for long in ("A=" * 100_000, "A=x " * 50_000, "x" * 200_000 + "\u00e9", "http://" + "a" * 200_000 + "\u00e9", "http://h/?" + "a&" * 100_000, "a+" * 100_000):
-            browserbench._program(long), browserbench._public(long), browserbench._told(long)
+            browserbench._program(long), browserbench._public(long)
         self.assertLess(time.monotonic() - t0, 5)
-        self.assertEqual(browserbench._told("E: sent on to \"http://k:hunter2@h/\", <http://h/a'b?t=hunter2>, http://h/x?key=hunter2. At 10:20 a/b: c, http:/me:hunter2@h h:80/x?t=hunter2 /x;jsessionid=hunter2 #t=hunter2 timeout=30 a;b"),
-                         "E: sent on to \"<left out>\", <<left out>>, http://h/x?key=.... At 10:20 a/b: c, <left out> <left out> <left out> <left out> timeout=30 a;b")
         url = "http://me:hunter2@h:8080/%s/a?token=\"hunter2&n=hunter2#hunter2"
         with mock.patch.dict(browserbench.DRIVERS, {"chromium": Fake}, clear=True), contextlib.redirect_stdout(io.StringIO()):
             browserbench.main(["--page", "ok=" + url % "ok", "--page", "bad=" + url % "bad", "--page", "sent=http://h/sent", "--before-run", "ok=PW=hunter2 /bin/true -H hunter2 http://me:hunter2@h/x", "--engines", "chromium",
@@ -1545,7 +1637,7 @@ class Pages(unittest.TestCase):
         self.assertEqual(extra["before_run"], {"ok": "/bin/true"})
         self.assertNotIn("hunter2", doc)
         self.assertNotIn("hunter2", (self.d / "r.csv").read_text())
-        self.assertEqual({r["note"] for r in results.load(self.d / "r.csv")[1] if r["condition"] != "ok"}, {"RuntimeError: net::ERR_FAILED", "RuntimeError: net::ERR_FAILED at http://h/login?key=..."})
+        self.assertEqual({r["note"] for r in results.load(self.d / "r.csv")[1] if r["condition"] != "ok"}, {"RuntimeError: net::ERR_FAILED"})
 
     def test_a_page_that_lies_is_one_invalid_run(self):
         answers = {"good": GOOD, "text": {**GOOD, "ttfb": "x"}, "list": [1], "true": {**GOOD, "load": True}, "marks": {**GOOD, "marks": 3},
@@ -1564,7 +1656,8 @@ class Pages(unittest.TestCase):
         """No list of spellings is complete, and a page can put its address into what it returns."""
         said = {"refused": 'Page.goto: net::ERR_CONNECTION_REFUSED at http://xn--h/%2572efused\n  - navigating to "..."', "odd": "at \u202edesufer/h//:ptth",
                 "late": "Page.goto: Timeout 200ms exceeded. Call log: h/late", "net::ERR_NAME": "Page.goto: failed at http://h/net::ERR_NAME",
-                "marks": {**GOOD, "marks": {"http://h/marks": "x"}}, "gone": browserbench.Hung("no answer within 1 s"), "open": "at http://h/open"}
+                "marks": {**GOOD, "marks": {"http://h/marks": "x"}}, "gone": browserbench.Hung("no answer within 1 s"),
+                **{f"open{i}": f"sent on to {to}" for i, to in enumerate(("(h.example/cb#hunter2)", "//h.example/cb#hunter2", "h.example/cb?hunter2", "h.example:8080/cb?hunter2"))}}
 
         class Fake:
             version = "fake 1"
@@ -1576,11 +1669,11 @@ class Pages(unittest.TestCase):
                 if isinstance(what, dict):
                     return what, 1.0
                 raise what if isinstance(what, Exception) else ValueError(what)
-        rows, out = self.bench({"chromium": Fake}, *said, more=[x for page in said if page != "open" for x in ("--redact-page", page)])
-        hidden = "ValueError: its text is left out, it can hold the page's address"
+        rows, out = self.bench({"chromium": Fake}, *said, more=[x for page in said if "open" not in page for x in ("--redact-page", page)])
+        hidden = "ValueError: its text is left out, it can hold a page's address"
         self.assertEqual({page: rows[(page, "1")][1] for page in said}, {
             "refused": "ValueError: net::ERR_CONNECTION_REFUSED", "odd": hidden, "late": "ValueError: Timeout 200ms exceeded", "net::ERR_NAME": hidden,
-            "marks": "Told: collector returned no number for a mark", "gone": "Hung: no answer within 1 s", "open": "ValueError: at http://h/open"})
+            "marks": "Told: collector returned no number for a mark", "gone": "Hung: no answer within 1 s", **{f"open{i}": hidden for i in range(4)}})
 
     def test_a_firefox_that_does_not_start_is_not_left(self):
         pid = self.d / "pid"

@@ -56,10 +56,11 @@ VERSION_MAX, VERSION_S = 1 << 16, 20.0
 
 def _version(argv):
     """What the tested program says of itself. It is started as a contender is: no credential of the caller's, a HOME of its own that
-    is empty and goes after it, no network. It has `VERSION_S` seconds and `VERSION_MAX` bytes, and what it started ends with it."""
+    is empty and goes after it, no network. It has `VERSION_S` seconds and `VERSION_MAX` bytes, and what it started ends with it, also a
+    program in a session of its own: they have a process namespace, and the kernel ends all of it with its first process."""
     with tempfile.TemporaryDirectory(prefix="bench-kit-version-", ignore_cleanup_errors=True) as home:
         try:
-            p = subprocess.Popen(rig.NO_NET + [str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            p = subprocess.Popen([rig.NO_NET[0], "--pid", "--fork", "--kill-child", *rig.NO_NET[1:], *map(str, argv)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, env={**rig.passed(os.environ)[0], "HOME": home}, start_new_session=True)
         except OSError as e:
             return f"? ({e.__class__.__name__})"

@@ -29,7 +29,7 @@ or changed a default; read CHANGELOG, then raise the pin. `API` lists what a con
 import os
 from pathlib import Path
 
-__version__ = "0.4.12"  # equal to VERSION, checked by a test (0.2.13 shipped "0.2.12": found by a consumer)
+__version__ = "0.4.13"  # equal to VERSION, checked by a test (0.2.13 shipped "0.2.12": found by a consumer)
 HOME = Path(__file__).resolve().parent.parent
 
 

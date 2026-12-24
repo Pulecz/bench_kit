@@ -115,9 +115,18 @@ def choose(n, k):
     return 1 if k in (0, n) else choose(n - 1, k - 1) + choose(n - 1, k)
 
 
+def disputed(a, b, skip=()):
+    """The metrics of which the two sides' files do not say the same."""
+    def word(side, m):
+        return [d.get(m) for d in (side.tolerance, side.frame, side.fit, side.capture)] + [m in side.capture.values(), m in side.fixed]
+    measured = {key[0] for side in (a, b) for d in (side.values, side.empty) for key in d}
+    return {m for m in measured - set(skip) - FOREIGN if word(a, m) != word(b, m)}
+
+
 def judge(a, b, skip=()):
     """Two `Side`s -> {(metric, contender, condition): {verdict, flagged, comparable, na, nb}}."""
-    skip = set(skip) | FOREIGN | set(a.capture.values()) | set(b.capture.values())
+    apart = disputed(a, b, skip)
+    skip = set(skip) | FOREIGN | set(a.capture.values()) & set(b.capture.values())
     capture, frame = {**a.capture, **b.capture}, {**a.frame, **b.frame}
     tolerance, fixed = {**a.tolerance, **b.tolerance}, a.fixed | b.fixed
     fit = {m: max(side.fit[m] for side in (a, b) if m in side.fit) for m in set(a.fit) | set(b.fit)}
@@ -133,6 +142,9 @@ def judge(a, b, skip=()):
             r["verdict"] = "skip" if skipped and (judged or verdict == "few") else verdict
         if not va or not vb:
             say("only A" if va else "only B", False)
+            continue
+        if metric in apart:
+            say("unsaid", False)
             continue
         if metric in fit:
             shown = [side.values.get((fit[metric][0], who, cond)) for side in (a, b)]
@@ -188,20 +200,24 @@ def judge(a, b, skip=()):
 
 def parity(pairs, skip=()):
     """[(a_paths, b_paths)] -> ({metric: status}, the whole)."""
-    flagged, comparable, seen, skipped = set(), set(), set(), set(skip) | FOREIGN
+    flagged, comparable, seen, named, apart, judged = set(), set(), set(), set(skip) | FOREIGN, set(), set()
     for a_paths, b_paths in pairs:
         a, b = Side(a_paths), Side(b_paths)
-        skipped |= set(a.capture.values()) | set(b.capture.values())
+        skipped = named | set(a.capture.values()) & set(b.capture.values())
+        apart |= disputed(a, b, skip)
         for (metric, _, _), r in judge(a, b, skip).items():
             if r["verdict"] in ("only A", "only B") and metric in skipped:
                 continue
             seen.add(metric)
+            judged |= {metric} - skipped
             flagged |= {metric} if r["flagged"] else set()
             comparable |= {metric} if r["comparable"] else set()
-        seen |= {key[0] for key in set(a.empty) | set(b.empty)
-                 if key[0] not in skipped and key not in a.values and key not in b.values}
-    per = {m: "SKIP" if m in skipped else "FAIL" if m in flagged else "PASS" if m in comparable else "NOT COMPARABLE"
-           for m in seen}
+        missing = {key[0] for key in set(a.empty) | set(b.empty)
+                   if key[0] not in skipped and key not in a.values and key not in b.values}
+        seen |= missing
+        judged |= missing
+    per = {m: "SKIP" if m in named else "FAIL" if m in flagged else "NOT COMPARABLE" if m in apart else "SKIP" if m not in judged
+           else "PASS" if m in comparable else "NOT COMPARABLE" for m in seen | apart}
     said = set(per.values()) - {"SKIP"}
     return per, "FAIL" if "FAIL" in said else "PASS" if said == {"PASS"} else "NOT COMPARABLE"
 

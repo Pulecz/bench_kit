@@ -4,7 +4,7 @@
 
     python -I tools/parity.py A1.csv -- B1.csv [-- A2.csv -- B2.csv ...] [--skip m,m] [--tolerance m=1e-10]
                               [--capture cap:m1,m2] [--fit 'FIT BAR:m1,m2'] [--frame 'PERIOD:m1,m2']
-                              [--write DIR]
+                              [--deterministic m,m] [--write DIR]
 
 Every `--` separates two sides, and the sides pair in turn: A1 -- B1 -- A2 -- B2 (several CSVs between two `--` pool
 runs into one side). Each pair is a twin: one chunk on the owner's display (A) and the same chunk, with identical
@@ -16,8 +16,9 @@ strictly:
 - SKIP: named in `--skip`, bound to a rig by nature (blik: `open_ncc_fit`, `idle_vram_dev_delta`), and the
   monitor's foreign cores (D-026);
 - FAIL: any contender flagged on it (one flag fails the metric: the headless number is no stand-in);
-- PASS: at least one comparable row and no flag;
-- NOT COMPARABLE: no row with n >= 5 on both sides.
+- NOT COMPARABLE: in a pair that measured it the two sides' files do not say the same of it (D-174), or no row with n >= 5 on both sides;
+- SKIP: a capture metric in every pair that has it;
+- PASS: at least one comparable row and no flag.
 A deterministic or tolerance metric (`--tolerance`, a `# tolerance:` header; D-013, D-019) is judged from n = 1
 and counts as comparable. A screen time whose probe capture moved over 3 ms (`--capture`, a `# capture:` header;
 D-025) is not comparable, nor is one whose contender's fit is under its bar (`--fit`, a `# fit:` header; D-133): a metric with
@@ -58,28 +59,27 @@ def check_sides(pairs):
                                  f"({', '.join(Path(p).name for p in paths)}): write A1 -- B1 -- A2 -- B2")
 
 
-def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None):
+def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None, deterministic=()):
     """pairs = [(a_paths, b_paths)] -> {metric: {status, n_a, n_b, rows, comparable, flagged: [text], excluded:
     [{pair, contender, cond, reason, detail}]}}: every row not judged, named (C-3). n per side
     is the smallest run count over the metric's rows that were judged (n >= 5 both sides), else the largest
     over all its rows: a run-0 row (`first-run`, n = 1) beside 15 warm runs must not read as n = 1, and a
-    metric with 3 idle runs must show the 3 that kept it NOT COMPARABLE."""
+    metric with 3 idle runs must show the 3 that kept it NOT COMPARABLE. What the files say of a metric is asked of
+    `compare.what_holds` alone, per pair (D-174): a capture metric is skipped in the pair whose two sides call it one."""
     check_sides(pairs)
-    skip = asked = set(skip) | disturb.NAMES | gpuload.NAMES | pagecache.NAMES  # the monitors' foreign load (D-026, D-029): the box's, not the rig's
+    asked = set(skip) | disturb.NAMES | gpuload.NAMES | pagecache.NAMES  # the monitors' foreign load (D-026, D-029): the box's, not the rig's
     per = {}
     new = lambda: {"status": None, "n_a": None, "n_b": None, "rows": 0, "comparable": 0, "flagged": [], "excluded": [],  # noqa: E731
-                   "_n": []}
+                   "_n": [], "_open": False}
     for i, (a_paths, b_paths) in enumerate(pairs, 1):
         own = compare.parse_tolerance(tolerance)
         a, b = compare.load_side(a_paths, own), compare.load_side(b_paths, own)
-        cap = compare.header_capture(list(a_paths) + list(b_paths), capture)
-        skip = skip | set(cap)  # a capture metric is the probe's own time: SKIP, like a rig-bound one
-        frm = compare.parse_frame(frame)  # D-110
-        frm = {**compare.header_frame(list(a_paths) + list(b_paths), frm), **frm}
-        fits = compare.header_fit(list(a_paths) + list(b_paths), fit)
-        alone = compare.one_sided(a_paths, b_paths, tolerance, capture, frame, fit)
-        for r in compare.judge(a, b, asked, tolerance=tolerance, capture=cap, frame=frm, fit=fits, alone=alone):
+        holds, alone = compare.what_holds(a_paths, b_paths, tolerance, capture, frame, fit, deterministic)
+        skip = asked | set(holds["capture"])  # a capture metric is the probe's own time: skipped here, like a rig-bound one
+        shown = set()
+        for r in compare.judge(a, b, asked, alone=alone, **holds):
             m = per.setdefault(r["metric"], new())
+            m["_open"] |= r["metric"] not in skip
             out = lambda reason, detail="": m["excluded"].append(  # noqa: E731
                 {"pair": i, "contender": r["contender"], "cond": r["cond"], "reason": reason, "detail": detail})
             if r["mark"] in ("only A", "only B"):
@@ -94,6 +94,7 @@ def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None):
                 m["flagged"].append(f"{r['contender']} {r['cond']} {r['ma']:.1f} -> {r['mb']:.1f} ({r['pct']:+.1f} %){compare.busy_text(r)}")
             elif r["mark"] == "bar?":
                 out("bar?", compare.alone_text(r["alone"]))
+                shown.add(r["metric"])
             elif r["mark"] == "cap ":
                 out("cap", f"A {r['cap'][0]:.1f} / B {r['cap'][1]:.1f} ms")
             elif r["mark"] == "cap?":
@@ -110,18 +111,23 @@ def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None):
             metric, contender, cond = key
             if metric in skip or a[0].get(metric, {}).get((contender, cond)) or b[0].get(metric, {}).get((contender, cond)):
                 continue
-            per.setdefault(metric, new())["excluded"].append(
-                {"pair": i, "contender": contender, "cond": cond, "reason": "MISSING",
-                 "detail": f"no value on either side: A {a[1].get(key, 0)}, B {b[1].get(key, 0)} rows empty or invalid"})
+            m = per.setdefault(metric, new())
+            m["_open"] = True
+            m["excluded"].append({"pair": i, "contender": contender, "cond": cond, "reason": "MISSING",
+                                  "detail": f"no value on either side: A {a[1].get(key, 0)}, B {b[1].get(key, 0)} rows empty or invalid"})
+        here = a[0].keys() | b[0].keys() | {key[0] for key in (*a[1], *b[1])}
+        for metric in sorted(alone.keys() & here - shown - asked):  # they disagree on it, and no row of this pair says so
+            per.setdefault(metric, new())["excluded"].append({"pair": i, "contender": "-", "cond": "-", "reason": "bar?", "detail": compare.alone_text(alone[metric])})
     for metric, m in per.items():
-        ns = m.pop("_n")
+        ns, opened = m.pop("_n"), m.pop("_open")
         judged = [(na, nb) for enough, na, nb in ns if enough]
         if judged:
             m["n_a"], m["n_b"] = min(na for na, _ in judged), min(nb for _, nb in judged)
         elif ns:
             m["n_a"], m["n_b"] = max(na for _, na, _ in ns), max(nb for _, _, nb in ns)
         unsaid = any(e["reason"] == "bar?" for e in m["excluded"])
-        m["status"] = ("SKIP" if metric in skip and not unsaid else "FAIL" if m["flagged"] else "PASS" if m["comparable"] and not unsaid else "NOT COMPARABLE")
+        m["status"] = ("SKIP" if metric in asked else "FAIL" if m["flagged"] else "NOT COMPARABLE" if unsaid else
+                       "SKIP" if not opened else "PASS" if m["comparable"] else "NOT COMPARABLE")
     return per
 
 
@@ -177,7 +183,7 @@ def write(per, pairs, skip, texts, out_dir):
 @clean.verdict
 def main(argv):
     argv = list(argv)
-    skip, out_dir, tol, cap, fit, frame = set(), None, None, None, None, None
+    skip, out_dir, tol, cap, fit, frame, det = set(), None, None, None, None, None, set()
     if "--skip" in argv:
         i = argv.index("--skip")
         skip = set(argv[i + 1].split(",")) - {""}
@@ -198,6 +204,10 @@ def main(argv):
         i = argv.index("--frame")
         frame = argv[i + 1]
         argv = argv[:i] + argv[i + 2:]
+    if "--deterministic" in argv:
+        i = argv.index("--deterministic")
+        det = set(argv[i + 1].split(",")) - {""}
+        argv = argv[:i] + argv[i + 2:]
     if "--write" in argv:
         i = argv.index("--write")
         out_dir = argv[i + 1]
@@ -217,11 +227,11 @@ def main(argv):
     for i, (a, b) in enumerate(pairs, 1):
         clean.tell(f"pair {i}: A {', '.join(Path(p).name for p in a)} -- B {', '.join(Path(p).name for p in b)}")
     try:
-        per = verdict(pairs, skip, tol, cap, frame, fit)
+        per = verdict(pairs, skip, tol, cap, frame, fit, det)
     except ValueError as e:
         clean.tell(f"refused: {e}")
         return 2
-    texts = [compare.report(a, b, skip=skip, tolerance=tol, capture=cap, frame=frame, fit=fit)["text"] for a, b in pairs]
+    texts = [compare.report(a, b, skip=skip, deterministic=det, tolerance=tol, capture=cap, frame=frame, fit=fit)["text"] for a, b in pairs]
     clean.say(clean.lines(table(per)))
     clean.say()
     clean.tell(f"{status(per)} ({RULE})")

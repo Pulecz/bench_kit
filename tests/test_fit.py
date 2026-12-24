@@ -132,7 +132,7 @@ class Scope(unittest.TestCase):
 
     def test_judge(self):
         rows = {(r["contender"], r["cond"]): r["mark"]
-                for r in compare.judge(*(results_of(p) for p in (self.a, self.b)), fit=compare.header_fit([self.a, self.b]))
+                for r in compare.judge(*(results_of(p) for p in (self.a, self.b)), fit=compare.what_holds([self.a], [self.b])[0]["fit"])
                 if r["metric"] == "open_t_image"}
         self.assertEqual(rows[("low", "warm")], "fit ")  # in scope: the wrong picture is not judged
         self.assertEqual(rows[("nofit", "warm")], "fit?")  # in scope: no fit is still untrusted (C-6 stays strict)

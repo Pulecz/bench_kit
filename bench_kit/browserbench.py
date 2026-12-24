@@ -408,32 +408,18 @@ def _program(cmd):
     return m[1] if m else "?"
 
 
-def _told(text):
-    """An error's text with each address in it as `_public` has it, also one without its scheme: a page can send the browser on to one
-    with a key in it."""
-    def one(m):
-        word = m[0].strip("\"'<>(),.;:")
-        if not (re.search(r":[/\\]|@", word) or "=" in word and re.search(r"[/?#;]", word)):
-            return m[0]
-        before, _, after = m[0].partition(word)
-        return before + _public(word) + after
-    return re.sub(r"\S+", one, text)
-
-
 CODE = re.compile(r"net::ERR_[A-Z_]+|NS_ERROR_[A-Z_]+|Timeout \d+ms exceeded")
 
 
-def _why(e, private, hidden):
-    """An error as a row's note. Of a `hidden` page, a private one or one whose address is not recorded whole, only what cannot hold the
-    address in any spelling: the kind of the error, a browser's own code, or this module's own words."""
+def _why(e, private):
+    """An error as a row's note: this module's own words, a browser's own code, or the kind of the error alone. Its text can hold an address in
+    any spelling, and one that the page chose, with a key in it (D-172, D-175). `private`: the addresses that the code must not come from."""
     kind = e.__class__.__name__
     if isinstance(e, Told):
         return f"{kind}: {e}"[:200]
-    if not hidden:
-        return _redacted(_told(f"{kind}: {e}"), private)[:200]
     code = CODE.search(str(e))
     known = code and not any(code[0].lower() in unquote(url).lower() for url in private)
-    return f"{kind}: {code[0]}" if known else f"{kind}: its text is left out, it can hold the page's address"
+    return f"{kind}: {code[0]}" if known else f"{kind}: its text is left out, it can hold a page's address"
 
 
 def _hooks(specs, labels):
@@ -550,8 +536,7 @@ def main(argv=None):
                                 got, wall = drivers[name].run(url, collect[label], a.timeout)
                                 got = checked(got)
                             except Exception as e:  # noqa: BLE001 - one failed nav is one invalid run, not the batch
-                                hidden = label in a.redact_page or _public(url) != url
-                                got, wall, fail = {}, 0.0, _why(e, [*private, url] if hidden else private, hidden)
+                                got, wall, fail = {}, 0.0, _why(e, [*private, url])
                                 if isinstance(e, Hung):
                                     clean.tell(f"browserbench: run {r} {name} {label}: {fail}; its browser is started again")
                                     drivers.pop(name).close()

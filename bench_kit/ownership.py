@@ -130,9 +130,18 @@ def _asked(path, flags, mode):
     try:
         fd = os.open(path, keep | os.O_NOFOLLOW, mode)
     except OSError as e:
-        if e.errno != errno.ELOOP or os.lstat(path).st_uid not in (0, os.getuid()):
+        if e.errno != errno.ELOOP:
             raise
-        fd = os.open(path, keep, mode)
+        link = os.open(path, os.O_PATH | os.O_NOFOLLOW)  # the link that was found, by its handle: its name can be given to another one
+        try:
+            st = os.fstat(link)
+            if st.st_uid not in (0, os.getuid()):
+                raise
+            procs = st.st_dev == os.stat("/proc").st_dev  # /dev/fd/63: a link of the kernel's, whose text is no path
+            to = path if procs else os.path.join(os.path.dirname(path), os.readlink("", dir_fd=link))
+        finally:
+            os.close(link)
+        fd = os.open(to, keep, mode)
     try:
         os.set_blocking(fd, True)
         st = os.fstat(fd)
@@ -149,13 +158,30 @@ def _asked(path, flags, mode):
     return fd
 
 
+def close(path):
+    """The directory `path` closed to everybody but its owner, this user, by a handle: a name put in its place meanwhile is not changed.
+    Nothing in it is touched. False when it stays open, as on a disk that keeps no modes."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(fd).st_uid == os.getuid() and os.fstat(fd).st_mode & 0o077:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+    return mine(path, closed=True)
+
+
 def planted(path):
     """Why nothing in the directory `path` is to be trusted although it is this user's and closed: a name in it that another user put
-    there while it was open to others, a link above all. None when there is none; what lies deeper came by one of these names."""
+    there while it was open to others, a link above all, or a directory that others can write to still: what lies deeper came by one
+    of these names. None when there is none."""
     for name in os.listdir(path):
+        entry = os.path.join(path, name)
         try:
-            if os.lstat(os.path.join(path, name)).st_uid not in (0, os.getuid()):
+            st = os.lstat(entry)
+            if st.st_uid not in (0, os.getuid()):
                 return f"{path} holds {name!r}, which another user put there"
+            if stat.S_ISDIR(st.st_mode) and _open(entry, st):
+                return f"{path} holds {name!r}, a directory that others can write to: look what lies there, then `chmod go-w` it"
         except FileNotFoundError:  # gone since
             pass
     return None

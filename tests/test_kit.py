@@ -178,7 +178,9 @@ class Compare(unittest.TestCase):
             self.assertEqual((same["status"], moved["status"], moved["flagged"]), ("PASS", "FAIL", 1))
             # the same through a CSV header line
             (d / "h.csv").write_text("# deterministic: ratio_pct\n" + (d / "c.csv").read_text())
-            self.assertEqual(compare.report([str(d / "a.csv")], [str(d / "h.csv")])["status"], "FAIL")
+            (d / "g.csv").write_text("# deterministic: ratio_pct\n" + (d / "a.csv").read_text())
+            self.assertEqual(compare.report([str(d / "g.csv")], [str(d / "h.csv")])["status"], "FAIL")
+            self.assertEqual(compare.report([str(d / "a.csv")], [str(d / "h.csv")])["status"], "NOT COMPARABLE")  # one side's word (D-174)
             self.assertIn("controls (none given)", same["text"])
         finally:
             shutil.rmtree(d)
@@ -4027,7 +4029,7 @@ class Browserbench(unittest.TestCase):
             self.assertEqual(m["pages"], {"tags": "http://h:1/tags", "picture": "<redacted>"})
             _h, got = results.load(d / "r.csv")
             failed = [r for r in got if r["condition"] == "picture" and r["valid"] == "no"]
-            self.assertIn("TimeoutError: its text is left out, it can hold the page's address", {r["note"] for r in failed})
+            self.assertIn("TimeoutError: its text is left out, it can hold a page's address", {r["note"] for r in failed})
             ends = {r["condition"] for r in got if r["metric"] == "response_end_ms" and r["valid"] == "yes"}
             self.assertEqual(ends, {"tags", "picture"})
             with self.assertRaises(SystemExit):

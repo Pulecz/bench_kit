@@ -93,8 +93,8 @@ Z90 = 1.2816     # the normal quantile of 90 % power (D-053)
 
 def load_side(paths, given=()):
     """(data, invalid, versions, {metric: unit}, deterministic metrics, tolerance metrics) - the last two from
-    the CSV header lines `# deterministic: a, b` and `# tolerance: a=1e-10, b=0.5%`. Six values, frozen (D-020): the
-    `# frame:` header is read by `header_frame`. `given`: the metrics the caller has a tolerance for, whatever the files say."""
+    the CSV header lines `# deterministic: a, b` and `# tolerance: a=1e-10, b=0.5%`. Six values, frozen (D-020): what
+    holds of all five header lines is `what_holds`. `given`: the metrics the caller has a tolerance for, whatever the files say."""
     rows, det, tol = [], set(), {}
     for p in paths:
         header, r = results.load(p)
@@ -232,14 +232,6 @@ def fit_for(fits, metric, cond):
     return f[0], f[1]
 
 
-def header_fit(paths, given=None):
-    """The `# fit:` header lines of the CSVs, merged: {metric: (fit metric, bar)} (D-133). For a metric that the caller names in `given`
-    the caller's word holds and the files' is not read (D-171)."""
-    own = parse_fit(given)
-    files = (parse_fit(results.load(p)[0].get("fit", "")) for p in paths)
-    return {**merge_fit(*({m: f for m, f in fits.items() if m not in own} for fits in files)), **own}
-
-
 def under(fit, bar):
     """Is a fit under its bar? At the bar is not under; float noise is not a difference."""
     return over(bar - fit, 0.0, bar, fit)
@@ -315,55 +307,65 @@ def fisher_p(a1, a2, b1, b2):
     return part / total
 
 
-def header_frame(paths, given=()):
-    """The `# frame:` header lines of the CSVs, merged: {metric: period ms} (D-110), without those in `given`, the caller's own."""
-    out = {}
-    for p in paths:
-        _agreed(out, parse_frame(results.load(p)[0].get("frame", "")), "frame", given)
-    return out
-
-
-def header_capture(paths, given=None):
-    """The `# capture:` header lines of the CSVs, merged. What the caller's own (`given`) names is what the caller says it is, a capture
-    metric or one that depends on it, whatever the files say (D-171)."""
-    out = parse_capture(given)
-    caps, deps = set(out), set().union(*out.values())
-    for p in paths:
-        for cap, ms in parse_capture(results.load(p)[0].get("capture", "")).items():
-            if cap in caps or cap not in deps:
-                out.setdefault(cap, set()).update(ms - caps - deps)
-    return out
-
-
-def one_sided(a_paths, b_paths, tolerance=None, capture=None, frame=None, fit=None):
-    """{metric: (guard line, "A", "B" or "both")}: where the files of the two sides do not say the same of a metric and the caller says
-    nothing (D-170, D-171): one side alone has a word on it, or the two differ in the bar, the conditions, or which of two metrics is the
-    capture time. Whoever made one side's file would say how the other is judged: a wide tolerance passes anything, a fit, a capture
-    or a frame takes a row out."""
-    def roles(spec):  # the capture metric too: it is never flagged itself
+def what_holds(a_paths, b_paths, tolerance=None, capture=None, frame=None, fit=None, deterministic=()):
+    """(what holds, {metric: (guard line, "A", "B" or "both")}): the one door for what the header lines say about how a metric is judged
+    (D-170, D-171, D-174). The first is {guard: its declaration}, ready for `judge`: for a metric the caller's own word, else what the
+    files of both sides say alike (several files of a side are one word; of two fit bars the higher). The second names the metrics on
+    which the sides do not agree and the caller says nothing: one side alone has a word, or the two differ. Whoever made one side's file
+    would say how the other is judged: a wide tolerance passes anything, a fit, a capture or a frame takes a row out, and one run is
+    enough for a deterministic metric."""
+    def roles(spec):  # {metric: whose capture time it needs}; None: it is a capture metric itself, and never flagged
         out = {}
         for cap, ms in parse_capture(spec).items():
-            out.setdefault(cap, set()).add(("is one",))
+            out.setdefault(cap, set()).add(None)
             for m in ms:
-                out.setdefault(m, set()).add(("by", cap))
+                out.setdefault(m, set()).add(cap)
         return {m: frozenset(r) for m, r in out.items()}
-    read = {"tolerance": parse_tolerance, "capture": roles, "frame": parse_frame, "fit": parse_fit}
-    own = {"tolerance": tolerance, "capture": capture, "frame": frame, "fit": fit}
+
+    def named(spec):
+        return dict.fromkeys({m.strip() for m in (spec.split(",") if isinstance(spec, str) else spec)} - {""}, True)
+    read = {"tolerance": parse_tolerance, "capture": roles, "frame": parse_frame, "fit": parse_fit, "deterministic": named}
+    own = {g: read[g](v) for g, v in (("tolerance", tolerance), ("capture", capture), ("frame", frame), ("fit", fit), ("deterministic", deterministic))}
     sides = []
     for paths in (a_paths, b_paths):
-        said = {g: {} for g in read}
+        sides.append(said := {g: {} for g in read})
         for head in (results.load(p)[0] for p in paths):
             for g, f in read.items():
                 for m, word in f(head.get(g, "")).items():
-                    said[g].setdefault(m, set()).add(word)
-        sides.append(said)
-    out = {}
-    for g, f in read.items():
+                    if m not in own[g]:
+                        said[g].setdefault(m, {})[word] = True
+    holds, apart = {g: {} for g in read}, {}
+    for g in read:
         a, b = (side[g] for side in sides)
-        for m in (a.keys() | b.keys()) - f(own[g]).keys():
+        for m in sorted(a.keys() | b.keys()):
+            words = {**a.get(m, {}), **b.get(m, {})}
+            if g in ("tolerance", "frame"):  # two bars are nobody's word, on one side or on two
+                for bar in words:
+                    _agreed(holds[g], {m: bar}, g)
             if a.get(m) != b.get(m):
-                out[m] = (g, "both" if m in a and m in b else "A" if m in a else "B")
-    return out
+                holds[g].pop(m, None)
+                apart[m] = (g, "both" if m in a and m in b else "A" if m in a else "B")
+            elif g == "fit":
+                for bar in words:
+                    _add_fit(holds[g], m, *bar)
+            elif g == "capture":
+                holds[g][m] = frozenset().union(*words)
+            elif g == "deterministic":
+                holds[g][m] = True
+        holds[g].update(own[g])
+    caps, mine = {}, own["capture"]
+    for m, by in holds["capture"].items():
+        for cap in by:
+            if cap is None:
+                caps.setdefault(m, set())
+            elif m in mine or None in mine.get(cap, (None,)):  # the caller may say of a file's capture metric that it is none
+                caps.setdefault(cap, set()).add(m)
+    return {**holds, "capture": caps, "deterministic": set(holds["deterministic"])}, apart
+
+
+def header_capture(paths, given=None):
+    """The capture part of `what_holds` for the files of one side alone (a name of the public API)."""
+    return what_holds(paths, paths, capture=given)[0]["capture"]
 
 
 def u_counts(n1, n2):
@@ -483,15 +485,17 @@ def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=N
     side, `fit?` when a side lacks it, and adds `fit` = {metric, bar, a, b}; it comes before the capture.
     `frame` ({metric: period ms}, D-110) judges a screen time that falls on values a display frame apart by its
     groups and their shares (`frm `, `frm?`; the row's `frame` holds them).
-    `alone` (`one_sided`, D-170, D-171): a metric of which the two sides' files do not say the same is not judged, `bar?`.
+    Of a deterministic metric and a tolerance in the sides themselves only what both have holds (D-174).
+    `alone` (`what_holds`, D-170, D-171): a metric of which the two sides' files do not say the same is not judged, `bar?`.
     `mark` is what the text shows: FLAG, `iqr ` (over the bar, inside the spread), skip, `det `, `tol `, `fit `, `fit?`, `cap `,
     `cap?`, `frm `, `frm?`, `n<5`, four spaces (comparable, no flag), `only A` / `only B`."""
     da, ua = a[0], (a[3] if len(a) > 3 else {})
     db, ub = b[0], (b[3] if len(b) > 3 else {})
-    det = set(deterministic) | (a[4] if len(a) > 4 else set()) | (b[4] if len(b) > 4 else set())
+    det = set(deterministic) | ((a[4] if len(a) > 4 else set()) & (b[4] if len(b) > 4 else set()))
     given = parse_tolerance(tolerance)  # the caller's own word holds over what the files say, which have to agree on the rest
     of = [side[5] if len(side) > 5 else {} for side in (a, b)]
-    tol = {**_agreed(_agreed({}, of[0], "tolerance", given), of[1], "tolerance", given), **given}
+    tol = _agreed(_agreed({}, of[0], "tolerance", given), of[1], "tolerance", given)
+    tol = {**{m: bar for m, bar in tol.items() if m in of[0] and m in of[1]}, **given}
     cap_map = parse_capture(capture)
     frm, fits = parse_frame(frame), parse_fit(fit)
     # the capture time is the instrument's, the foreign cores the box's (D-026): shown, never flagged
@@ -803,14 +807,11 @@ def report(a_paths, b_paths, controls=(), skip=(), deterministic=(), informal=Fa
     """{status: PASS | FAIL | NOT COMPARABLE | INFORMAL, flagged, comparable, builds_differ, text}: one compare, as
     chunks.py records it and main() prints it."""
     controls, skip = set(controls), set(skip)
-    cap = header_capture(list(a_paths) + list(b_paths), capture)
-    frm = parse_frame(frame)
-    frm = {**header_frame(list(a_paths) + list(b_paths), frm), **frm}
-    fits = header_fit(list(a_paths) + list(b_paths), fit)
+    holds, alone = what_holds(a_paths, b_paths, tolerance, capture, frame, fit, deterministic)
+    cap, frm, fits = holds["capture"], holds["frame"], holds["fit"]
     own = parse_tolerance(tolerance)
     a, b = load_side(a_paths, own), load_side(b_paths, own)
-    alone = one_sided(a_paths, b_paths, tolerance, capture, frame, fit)
-    lines, inv, ctl, flagged, comparable = compare(a, b, controls, skip, deterministic, informal, tolerance, cap, frm, fits, alone)
+    lines, inv, ctl, flagged, comparable = compare(a, b, controls, skip, informal=informal, alone=alone, **holds)
     unsaid = any(line.startswith("bar?") for line in lines)
     status = "INFORMAL" if informal else "FAIL" if flagged else "PASS" if comparable and not unsaid else "NOT COMPARABLE"
     out = [f"A: {clean.line(', '.join(Path(p).name for p in a_paths))}", f"B: {clean.line(', '.join(Path(p).name for p in b_paths))}",
@@ -836,7 +837,7 @@ def report(a_paths, b_paths, controls=(), skip=(), deterministic=(), informal=Fa
     if any("(busy: " in line for line in lines):
         out += ["", f"busy runs: {disturb.BUSY_WHY}"]
     rows = sum(1 for line in lines if "only on side" not in line)
-    power = "" if informal else power_line(judge(a, b, skip, deterministic, tolerance, cap, frm, fits, alone))
+    power = "" if informal else power_line(judge(a, b, skip, alone=alone, **holds))
     out += ["", f"{comparable} of {rows} rows comparable (n >= {MIN_N} both sides)"] + ([power.strip()] if power else [])
     out += [f"{flagged} flagged -> {status}"]
     if differ:

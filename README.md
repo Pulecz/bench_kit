@@ -9,7 +9,7 @@ It was vibecoded: pulec had it written by Claude Opus 5.5, Claude Opus 5.6 and C
 [llm_slop_rules](https://git.pulec.foo/llm_slop_rules). No human wrote it line by line. Treat it as potentially
 dangerous: it may contain hallucinated code.
 
-Version 0.4.12, the first one published. Built and measured on one person's machines.
+Version 0.4.13, the first one published. Built and measured on one person's machines.
 
 ## Not proven yet - read this before you quote a number
 The kit has 21 claims, each with its own test. **Twenty have passed, one has not** ([TRUST.md](TRUST.md) has them
