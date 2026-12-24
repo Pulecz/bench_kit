@@ -29,7 +29,6 @@ import json
 import os
 import posixpath
 import re
-import shlex
 import shutil
 import signal
 import subprocess
@@ -384,39 +383,57 @@ def _redacted(text, urls):
     return clean.paths(text, _url_pairs(urls))
 
 
+LEFT_OUT = "<left out>"
+ADDRESS = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://(?:[A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?)(?:\?([^#]*))?(#.*)?", re.S)
+QUERY_NAME = re.compile(r"[A-Za-z0-9._~-]+=")
+# a command's own program: before it nothing but `NAME=value` in which no command stands, behind it a blank or the end of the command
+PROGRAM = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:[^\s$`'\"\\;&|<>()]|'[^']*'|\"[^\"$`\\]*\")*\s+)*((?:~/)?[A-Za-z0-9._/+-]+)(?=[\s;&|<>]|$)")
+
+
 def _public(url):
-    """An address as a record may hold it: without a login, and without the values of its query and its fragment. A page that is not
-    named by `--redact-page` can carry a password too."""
-    at, query = re.fullmatch(r"([^?#]*)(.*)", url, re.S).groups()
-    scheme, sep, rest = at.rpartition("://")
-    host, slash, path = rest.partition("/")
-    return scheme + sep + host.rpartition("@")[2] + slash + path + re.sub(r"([?&#;])([^=&#;?]*=)?[^&#;]*", r"\1\2...", query)
+    """An address as a record may hold it: scheme, host, port and path, the names in its query, and that is all (D-172). A page that is
+    not named by `--redact-page` can carry a password too, in more places than a list has: what does not look like such an address from
+    its first character to its last is left out whole."""
+    m = None if "@" in url else ADDRESS.fullmatch(url)
+    if not m:
+        return LEFT_OUT
+    names = [n[0] + "..." if (n := QUERY_NAME.match(part)) else "..." for part in m[2].split("&")] if m[2] is not None else []
+    return m[1] + ("?" + "&".join(names) if m[2] is not None else "") + ("#..." if m[3] else "")
 
 
 def _program(cmd):
-    """The program a `--before-run` command starts with: what stands behind it, or before it as `NAME=value`, can be a secret."""
-    try:
-        words = shlex.split(cmd)
-    except ValueError:  # a quote without its end
-        words = []
-    words = (re.split(r"[;&|<>()$`]", w)[0] for w in words if not re.match(r"[^/]*=", w))
-    return next((w for w in words if w), "?")
+    """The program a `--before-run` command starts with, or `?`: what stands behind it, or before it as `NAME=value`, can be a secret, and
+    so can a word that a shell would take apart (D-172)."""
+    m = PROGRAM.match(cmd)
+    return m[1] if m else "?"
+
+
+def _told(text):
+    """An error's text with each address in it as `_public` has it, also one without its scheme: a page can send the browser on to one
+    with a key in it."""
+    def one(m):
+        word = m[0].strip("\"'<>(),.;:")
+        if not (re.search(r":[/\\]|@", word) or "=" in word and re.search(r"[/?#;]", word)):
+            return m[0]
+        before, _, after = m[0].partition(word)
+        return before + _public(word) + after
+    return re.sub(r"\S+", one, text)
 
 
 CODE = re.compile(r"net::ERR_[A-Z_]+|NS_ERROR_[A-Z_]+|Timeout \d+ms exceeded")
 
 
 def _why(e, private, hidden):
-    """An error as a row's note. Of a `hidden` page only what cannot hold its address in any spelling: the kind of the error, a
-    browser's own code, or this module's own words."""
+    """An error as a row's note. Of a `hidden` page, a private one or one whose address is not recorded whole, only what cannot hold the
+    address in any spelling: the kind of the error, a browser's own code, or this module's own words."""
     kind = e.__class__.__name__
     if isinstance(e, Told):
         return f"{kind}: {e}"[:200]
     if not hidden:
-        return _redacted(re.sub(r"\w{1,20}://\S+", lambda m: _public(m[0]), f"{kind}: {e}"), private)[:200]
+        return _redacted(_told(f"{kind}: {e}"), private)[:200]
     code = CODE.search(str(e))
     known = code and not any(code[0].lower() in unquote(url).lower() for url in private)
-    return f"{kind}: {code[0] if known else 'its text is left out, the page is private'}"
+    return f"{kind}: {code[0]}" if known else f"{kind}: its text is left out, it can hold the page's address"
 
 
 def _hooks(specs, labels):
@@ -444,7 +461,7 @@ def _before(cmd, log, private=()):
         except subprocess.TimeoutExpired:
             return f"--before-run did not end within {HOOK_S} s"
         finally:
-            clean.file(log, _url_pairs(private) + clean.pairs(), opener=ownership.closed)
+            clean.file(log, _url_pairs(private) + clean.pairs())
     return f"--before-run exited {rc}" if rc else ""
 
 
@@ -533,7 +550,8 @@ def main(argv=None):
                                 got, wall = drivers[name].run(url, collect[label], a.timeout)
                                 got = checked(got)
                             except Exception as e:  # noqa: BLE001 - one failed nav is one invalid run, not the batch
-                                got, wall, fail = {}, 0.0, _why(e, private, label in a.redact_page)
+                                hidden = label in a.redact_page or _public(url) != url
+                                got, wall, fail = {}, 0.0, _why(e, [*private, url] if hidden else private, hidden)
                                 if isinstance(e, Hung):
                                     clean.tell(f"browserbench: run {r} {name} {label}: {fail}; its browser is started again")
                                     drivers.pop(name).close()
@@ -566,7 +584,7 @@ def main(argv=None):
             manifest.write(out, static, pk, m_start, manifest.capture("end"))
         finally:
             if hooks and hook_log.exists():  # a server that a hook left running wrote into it since
-                clean.file(hook_log, _url_pairs(private) + clean.pairs(), opener=ownership.closed)
+                clean.file(hook_log, _url_pairs(private) + clean.pairs())
     clean.tell(f"browserbench: {a.runs} runs x {len(engines)} engines x {len(pages)} pages -> {out}")
     return 0
 

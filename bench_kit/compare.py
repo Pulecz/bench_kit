@@ -52,8 +52,9 @@ differences, marked when the two differ; the compare still runs (D-079). Options
   exact test (two-sided), flagged at p < 0.05; marked `frm ` when neither flags, its line showing the groups and
   the shares. At n = 5 a side moved 5 of 5 runs a frame flags (p 0.008); 4 of 5 does not (p 0.21). More than two
   frames: `frm?`, shown, not comparable.
-A `# tolerance:`, `# capture:`, `# fit:` or `# frame:` line that stands in the files of one side only judges nothing (D-170): its rows
-are marked `bar?`, and the whole is NOT COMPARABLE unless a row flags or the option of that name gives the bar.
+A `# tolerance:`, `# capture:`, `# fit:` or `# frame:` line that stands in the files of one side only, or says another thing there than
+in the other side's, judges nothing (D-170, D-171): its rows are marked `bar?`, and the whole is NOT COMPARABLE unless a row flags or
+the option of that name says what holds. What such an option names is judged by the option alone; the files' word is not added to it.
 Where both sides have n >= 9 (blik runs 15 a chunk), a statistical row's line ends with a two-sided Mann-Whitney
 `p` (exact; `p~` the normal approximation when values tie), as Google Benchmark's compare.py shows it: a second
 opinion beside the bar, never deciding (D-027: D-009 stays the rule).
@@ -154,6 +155,8 @@ def parse_capture(spec):
     comma strings (a TOML table). The capture metric is a probe's time per sample, recorded per run (D-025)."""
     if not spec:
         return {}
+    if isinstance(spec, dict) and all(isinstance(ms, set) for ms in spec.values()):
+        return {cap: set(ms) for cap, ms in spec.items()}  # already {metric: {metrics}}, one may have lost its last to the caller's word
     items = spec.items() if isinstance(spec, dict) else (part.split(":", 1) for part in spec.split(";") if part.strip())
     out = {}
     for cap, deps in items:
@@ -229,9 +232,12 @@ def fit_for(fits, metric, cond):
     return f[0], f[1]
 
 
-def header_fit(paths):
-    """The `# fit:` header lines of the CSVs, merged: {metric: (fit metric, bar)} (D-133)."""
-    return merge_fit(*(results.load(p)[0].get("fit", "") for p in paths))
+def header_fit(paths, given=None):
+    """The `# fit:` header lines of the CSVs, merged: {metric: (fit metric, bar)} (D-133). For a metric that the caller names in `given`
+    the caller's word holds and the files' is not read (D-171)."""
+    own = parse_fit(given)
+    files = (parse_fit(results.load(p)[0].get("fit", "")) for p in paths)
+    return {**merge_fit(*({m: f for m, f in fits.items() if m not in own} for fits in files)), **own}
 
 
 def under(fit, bar):
@@ -317,29 +323,47 @@ def header_frame(paths, given=()):
     return out
 
 
-def header_capture(paths):
-    """The `# capture:` header lines of the CSVs, merged."""
-    out = {}
+def header_capture(paths, given=None):
+    """The `# capture:` header lines of the CSVs, merged. What the caller's own (`given`) names is what the caller says it is, a capture
+    metric or one that depends on it, whatever the files say (D-171)."""
+    out = parse_capture(given)
+    caps, deps = set(out), set().union(*out.values())
     for p in paths:
-        for cap, deps in parse_capture(results.load(p)[0].get("capture", "")).items():
-            out.setdefault(cap, set()).update(deps)
+        for cap, ms in parse_capture(results.load(p)[0].get("capture", "")).items():
+            if cap in caps or cap not in deps:
+                out.setdefault(cap, set()).update(ms - caps - deps)
     return out
 
 
 def one_sided(a_paths, b_paths, tolerance=None, capture=None, frame=None, fit=None):
-    """{metric: (guard line, "A" or "B")}: the bars that stand in the files of one side only and are not the caller's own (D-170).
-    Whoever made that side's file would say how the other is judged: a wide tolerance passes anything, a fit, a capture or a frame
-    takes a row out."""
-    def named(spec):  # the capture metric too: it is never flagged itself
-        cap = parse_capture(spec)
-        return set(cap).union(*cap.values())
-    read = {"tolerance": parse_tolerance, "capture": named, "frame": parse_frame, "fit": parse_fit}
+    """{metric: (guard line, "A", "B" or "both")}: where the files of the two sides do not say the same of a metric and the caller says
+    nothing (D-170, D-171): one side alone has a word on it, or the two differ in the bar, the conditions, or which of two metrics is the
+    capture time. Whoever made one side's file would say how the other is judged: a wide tolerance passes anything, a fit, a capture
+    or a frame takes a row out."""
+    def roles(spec):  # the capture metric too: it is never flagged itself
+        out = {}
+        for cap, ms in parse_capture(spec).items():
+            out.setdefault(cap, set()).add(("is one",))
+            for m in ms:
+                out.setdefault(m, set()).add(("by", cap))
+        return {m: frozenset(r) for m, r in out.items()}
+    read = {"tolerance": parse_tolerance, "capture": roles, "frame": parse_frame, "fit": parse_fit}
     own = {"tolerance": tolerance, "capture": capture, "frame": frame, "fit": fit}
     sides = []
     for paths in (a_paths, b_paths):
-        heads = [results.load(p)[0] for p in paths]
-        sides.append({g: {m for h in heads for m in f(h.get(g, ""))} for g, f in read.items()})
-    return {m: (g, "A" if m in sides[0][g] else "B") for g, f in read.items() for m in (sides[0][g] ^ sides[1][g]) - set(f(own[g]))}
+        said = {g: {} for g in read}
+        for head in (results.load(p)[0] for p in paths):
+            for g, f in read.items():
+                for m, word in f(head.get(g, "")).items():
+                    said[g].setdefault(m, set()).add(word)
+        sides.append(said)
+    out = {}
+    for g, f in read.items():
+        a, b = (side[g] for side in sides)
+        for m in (a.keys() | b.keys()) - f(own[g]).keys():
+            if a.get(m) != b.get(m):
+                out[m] = (g, "both" if m in a and m in b else "A" if m in a else "B")
+    return out
 
 
 def u_counts(n1, n2):
@@ -459,7 +483,7 @@ def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=N
     side, `fit?` when a side lacks it, and adds `fit` = {metric, bar, a, b}; it comes before the capture.
     `frame` ({metric: period ms}, D-110) judges a screen time that falls on values a display frame apart by its
     groups and their shares (`frm `, `frm?`; the row's `frame` holds them).
-    `alone` (`one_sided`, D-170): a metric whose bar stands in one side's file only is not judged, `bar?`.
+    `alone` (`one_sided`, D-170, D-171): a metric of which the two sides' files do not say the same is not judged, `bar?`.
     `mark` is what the text shows: FLAG, `iqr ` (over the bar, inside the spread), skip, `det `, `tol `, `fit `, `fit?`, `cap `,
     `cap?`, `frm `, `frm?`, `n<5`, four spaces (comparable, no flag), `only A` / `only B`."""
     da, ua = a[0], (a[3] if len(a) > 3 else {})
@@ -521,7 +545,7 @@ def judge(a, b, skip=(), deterministic=(), tolerance=None, capture=None, frame=N
                 r.update(enough=True, comparable=metric not in skip, flagged=flag,
                          mark="FLAG" if flag else ("skip" if metric in skip else "det "))
                 continue
-            floor = MS if is_time(metric, ua.get(metric) or ub.get(metric, "")) else (CPU_PTS if metric.endswith("_cpu") else 0.0)
+            floor = MS if is_time(metric, ua.get(metric, "")) and is_time(metric, ub.get(metric, "")) else (CPU_PTS if metric.endswith("_cpu") else 0.0)
             enough = len(va) >= MIN_N and len(vb) >= MIN_N
             groups = frame_groups(va + vb, frm[metric]) if metric in frm else []
             if len(groups) > 2:
@@ -598,7 +622,8 @@ def compare(a, b, controls, skip=(), deterministic=(), informal=False, tolerance
 
 
 def alone_text(alone):
-    return f"`# {alone[0]}:` stands in side {alone[1]}'s file alone: not judged; `--{alone[0]}` says that it holds"
+    where = "says one thing in side A's files and another in side B's" if alone[1] == "both" else f"stands in side {alone[1]}'s file alone"
+    return f"`# {alone[0]}:` {where}: not judged; `--{alone[0]}` says what holds"
 
 
 def busy_text(r):
@@ -778,12 +803,10 @@ def report(a_paths, b_paths, controls=(), skip=(), deterministic=(), informal=Fa
     """{status: PASS | FAIL | NOT COMPARABLE | INFORMAL, flagged, comparable, builds_differ, text}: one compare, as
     chunks.py records it and main() prints it."""
     controls, skip = set(controls), set(skip)
-    cap = header_capture(list(a_paths) + list(b_paths))
-    for c, deps in parse_capture(capture).items():
-        cap.setdefault(c, set()).update(deps)
+    cap = header_capture(list(a_paths) + list(b_paths), capture)
     frm = parse_frame(frame)
     frm = {**header_frame(list(a_paths) + list(b_paths), frm), **frm}
-    fits = merge_fit(header_fit(list(a_paths) + list(b_paths)), fit)
+    fits = header_fit(list(a_paths) + list(b_paths), fit)
     own = parse_tolerance(tolerance)
     a, b = load_side(a_paths, own), load_side(b_paths, own)
     alone = one_sided(a_paths, b_paths, tolerance, capture, frame, fit)

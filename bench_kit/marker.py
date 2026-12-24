@@ -124,9 +124,7 @@ def put(kind, project, what, pid=None, name=None, eta=None, cpus=None, until=Non
            "boot_id": boot_id(), "holder": os.getpid(), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
            "eta": eta, "cpus": cpus, "until": until}
     path = mark_dir() / f"{name}.json"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(doc, indent=1) + "\n")
-    tmp.replace(path)
+    ownership.write_new(path, json.dumps(doc, indent=1) + "\n")
     return path
 
 

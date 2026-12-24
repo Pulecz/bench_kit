@@ -23,6 +23,8 @@ import traceback
 import unicodedata
 from pathlib import Path
 
+from . import ownership
+
 # A string sequence (OSC ], DCS P, SOS X, PM ^, APC _) runs to ST (ESC \) or BEL; CAN and SUB cancel it, and another ESC
 # cuts it short. No legal OSC holds a newline, so one ends it too: a broken one must not swallow the rest of a log.
 STRING_END = {ord("]"): re.compile(rb"[\x07\x18\x1a\x1b\n]"), **{ord(c): re.compile(rb"[\x07\x18\x1a\x1b]") for c in "PX^_"}}
@@ -351,11 +353,11 @@ def doc(obj, pp=None):
     return obj
 
 
-def file(path, pp=None, opener=None):
+def file(path, pp=None):
     """A finished text log cleaned in place, line by line; its inode, mode and mtime stay. -> True when it changed. It is opened once,
-    by `opener` when there is one (`ownership.closed` refuses another user's link), so what was asked about is what is written."""
+    through `ownership.own`: another user's file or link in its place is refused, so what was asked about is what is written."""
     pp, f, changed = pairs() if pp is None else pp, Escapes(), False
-    with open(path, "r+b", opener=opener) as log, tempfile.TemporaryFile() as tmp:
+    with open(path, "r+b", opener=ownership.own) as log, tempfile.TemporaryFile() as tmp:
         was = os.fstat(log.fileno())
         for line in log:
             new = paths(f.feed(line), pp)

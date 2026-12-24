@@ -475,7 +475,7 @@ class Rig:
         named: what is asked about here is what every path of the rig was built from."""
         if (now := Path(os.path.realpath(self._scratch_given))) != self.scratch:
             raise SystemExit(f"rig: the scratch {self._scratch_given} led to {self.scratch} and leads to {now} now")
-        if why := ownership.made(self._scratch_given):
+        if why := ownership.made(self._scratch_given) or ownership.planted(self.scratch):
             raise SystemExit(f"rig: the scratch {why}")
 
     def scratch_rmtree(self, path):
@@ -487,7 +487,7 @@ class Rig:
     # ---------- state ----------
     def _not_ours(self):
         """Why nothing in the scratch is the rig's word, or None. `up` asks in `_own_scratch`; this makes nothing."""
-        return ownership.refusal(self.scratch) if os.path.lexists(self.scratch) else None
+        return (ownership.refusal(self.scratch) or ownership.planted(self.scratch)) if os.path.lexists(self.scratch) else None
 
     def _kept(self, path):
         """A record of the rig's own in its scratch, or None. A power cut leaves such a file empty or half written, and `down` has to
@@ -550,7 +550,7 @@ class Rig:
         return (set(range(os.cpu_count() or 1)) - mine) if mine else None
 
     def save(self, st):
-        self.state_file.write_text(json.dumps(st, indent=1))
+        ownership.write_new(self.state_file, json.dumps(st, indent=1))
 
     # ---------- environments ----------
     def env_for(self, who, fresh=False):
@@ -796,7 +796,7 @@ class Rig:
             loadcheck.refuse_above(before, self.force)
             self._headroom("up", gui)  # D-109: memory, after the CPU check
         finally:
-            self.load_file.write_text(json.dumps(self.load, indent=1))
+            ownership.write_new(self.load_file, json.dumps(self.load, indent=1))
         if before["forced"]:
             log(f"load check above the bar, forced: {loadcheck.text(before)}")
         if not self._own_rt():  # there still: ours, with something the removal could not take (a mount)
@@ -809,7 +809,7 @@ class Rig:
               "watch": paths, "load_before": before}
         self.save(st)
         if paths:
-            (self.scratch / "watch.json").write_text(json.dumps(watch_snapshot(paths, self.home)))
+            ownership.write_new(self.scratch / "watch.json", json.dumps(watch_snapshot(paths, self.home)))
         env = self.env_for("rig", fresh=True)
         try:
             if dbus:
@@ -838,7 +838,7 @@ class Rig:
                 top, bottom = reserve if reserve is not None else owner_reserved()
                 check_reserve(mode, top, bottom)
                 gaps ="\n".join(f"gaps {side} {px}" for side, px in (("top", top), ("bottom", bottom)) if px) or "# (nothing reserved)"
-                self.sway_conf.write_text((CONF / "sway-bench.conf").read_text().replace("@MODE@", mode).replace("@GAPS@", gaps))
+                ownership.write_new(self.sway_conf, (CONF / "sway-bench.conf").read_text().replace("@MODE@", mode).replace("@GAPS@", gaps))
                 senv = dict(self.env_for("rig"), WLR_BACKENDS="headless", WLR_RENDERER="gles2",
                             WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDER_DRM_DEVICE=display_render_node())
                 st["procs"].append(dict(self._spawn("sway", ["sway", "-c", str(self.sway_conf)], senv, logs / "sway.log",

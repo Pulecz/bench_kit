@@ -182,10 +182,10 @@ def main(argv):
                 "clock_client": clock_client, "clock_probe": probe.clock_id, "load": r.load,
                 "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "checks": [[c, t] for c, t in checks],
                 "verdict": "PASS" if ok else "FAIL"}
-        (out / "meta.json").write_text(json.dumps(labels.record(clean.doc(meta), labels.pick(None)[0]), indent=1) + "\n")
+        ownership.write_own(out / "meta.json", json.dumps(labels.record(clean.doc(meta), labels.pick(None)[0]), indent=1) + "\n")
         fields = ["i", "x_ms", "t0", "seq", "t_recv", "t_commit", "t_pres", "refresh_ns", "flags", "t_pres_seen",
                   "discarded", "t1", "t1_stamp", "level"]
-        with open(out / "keys.csv", "w", newline="") as fh:
+        with open(out / "keys.csv", "w", newline="", opener=ownership.own) as fh:
             w = csv.DictWriter(fh, fields)
             w.writeheader()
             w.writerows(rows)

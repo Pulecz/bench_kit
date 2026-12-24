@@ -158,7 +158,7 @@ def judge(a, b, skip=()):
         if metric in fixed:
             say("same" if len(set(va + vb)) == 1 else "FLAG")
             continue
-        floor = floor_of(metric, a.unit.get(metric) or b.unit.get(metric, ""))
+        floor = min(floor_of(metric, side.unit.get(metric, "")) for side in (a, b))
         enough = min(len(va), len(vb)) >= 5
         if metric in frame:
             low = min(va + vb)

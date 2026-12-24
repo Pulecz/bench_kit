@@ -28,6 +28,8 @@ import hashlib
 import json
 import os
 import re
+import select
+import signal
 import struct
 import subprocess
 import sys
@@ -35,25 +37,49 @@ import tempfile
 import time
 from collections import Counter
 from pathlib import Path
-from . import clean, gitread, procfs, rig
+from . import clean, gitread, ownership, procfs, rig
 from . import labels as label_map
 from .probes import thermal
 
 
 
-def _run(argv, env=None):
+def _run(argv):
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20, env=env)
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20)
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"? ({e.__class__.__name__})"
     return r.stdout.strip() if r.returncode == 0 else f"? (exit {r.returncode})"
 
 
+VERSION_MAX, VERSION_S = 1 << 16, 20.0
+
+
 def _version(argv):
     """What the tested program says of itself. It is started as a contender is: no credential of the caller's, a HOME of its own that
-    is empty and goes after it, no network."""
+    is empty and goes after it, no network. It has `VERSION_S` seconds and `VERSION_MAX` bytes, and what it started ends with it."""
     with tempfile.TemporaryDirectory(prefix="bench-kit-version-", ignore_cleanup_errors=True) as home:
-        return _run(rig.NO_NET + [str(a) for a in argv], env={**rig.passed(os.environ)[0], "HOME": home})
+        try:
+            p = subprocess.Popen(rig.NO_NET + [str(a) for a in argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, env={**rig.passed(os.environ)[0], "HOME": home}, start_new_session=True)
+        except OSError as e:
+            return f"? ({e.__class__.__name__})"
+        end, said, there = time.monotonic() + VERSION_S, b"", os.pidfd_open(p.pid)
+        try:
+            for fd in (p.stdout.fileno(), there):  # all it says, then its end; it is not reaped yet, so its number is still its group's
+                while select.select([fd], [], [], max(0.0, end - time.monotonic()))[0]:
+                    if fd == there or not (block := os.read(fd, VERSION_MAX)):
+                        break
+                    said += block
+                    if len(said) > VERSION_MAX:
+                        return f"? (over {VERSION_MAX >> 10} KB)"
+                else:
+                    return "? (TimeoutExpired)"
+        finally:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            p.stdout.close()
+            os.close(there)
+    return said.decode(errors="replace").replace("\r\n", "\n").strip() if p.returncode == 0 else f"? (exit {p.returncode})"
 
 
 def _read(path, default="?"):
@@ -532,9 +558,9 @@ def write(csv_path, static_part, pk, start, end, packages=True, rig=None, proces
         doc["rig_load"], doc["rig_isolation"] = _rig_load(rig, processes), _rig_isolation(rig)
         doc["rig_vulkan_layers"] = getattr(rig, "vk_layers", None) or {"note": "this process made no environment with env_for"}
     doc, pk = labelled(clean.doc(doc), pk, labels)
-    Path(f"{stem}.manifest.json").write_text(json.dumps(doc, indent=1, sort_keys=False) + "\n")
+    ownership.write_own(f"{stem}.manifest.json", json.dumps(doc, indent=1, sort_keys=False) + "\n")
     if packages:
-        Path(f"{stem}.packages.txt").write_text(packages_header(static_part["host"]) + "\n" + pk + "\n")
+        ownership.write_own(f"{stem}.packages.txt", packages_header(static_part["host"]) + "\n" + pk + "\n")
     return Path(f"{stem}.manifest.json")
 
 

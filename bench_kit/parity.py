@@ -35,7 +35,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import clean, compare
+from . import clean, compare, ownership
 from . import pagecache
 from .probes import disturb, gpuload
 
@@ -72,13 +72,11 @@ def verdict(pairs, skip=(), tolerance=None, capture=None, frame=None, fit=None):
     for i, (a_paths, b_paths) in enumerate(pairs, 1):
         own = compare.parse_tolerance(tolerance)
         a, b = compare.load_side(a_paths, own), compare.load_side(b_paths, own)
-        cap = compare.header_capture(list(a_paths) + list(b_paths))
-        for c, deps in compare.parse_capture(capture).items():
-            cap.setdefault(c, set()).update(deps)
+        cap = compare.header_capture(list(a_paths) + list(b_paths), capture)
         skip = skip | set(cap)  # a capture metric is the probe's own time: SKIP, like a rig-bound one
         frm = compare.parse_frame(frame)  # D-110
         frm = {**compare.header_frame(list(a_paths) + list(b_paths), frm), **frm}
-        fits = compare.merge_fit(compare.header_fit(list(a_paths) + list(b_paths)), fit)
+        fits = compare.header_fit(list(a_paths) + list(b_paths), fit)
         alone = compare.one_sided(a_paths, b_paths, tolerance, capture, frame, fit)
         for r in compare.judge(a, b, asked, tolerance=tolerance, capture=cap, frame=frm, fit=fits, alone=alone):
             m = per.setdefault(r["metric"], new())
@@ -168,11 +166,11 @@ def write(per, pairs, skip, texts, out_dir):
     md += [""] + table(per) + [""]
     for i, text in enumerate(texts, 1):
         md += [f"## pair {i}", "```", text.rstrip("\n"), "```", ""]
-    (out_dir / "parity.verdict.md").write_text(clean.text("\n".join(md)))
+    ownership.write_own(out_dir / "parity.verdict.md", clean.text("\n".join(md)))
     doc = {"status": status(per), "rule": RULE, "skip": sorted(skip),
            "pairs": [[[str(p) for p in a], [str(p) for p in b]] for a, b in pairs],
            "metrics": {m: {k: v for k, v in per[m].items()} for m in sorted(per)}}
-    (out_dir / "parity.json").write_text(json.dumps(clean.doc(doc), indent=1) + "\n")
+    ownership.write_own(out_dir / "parity.json", json.dumps(clean.doc(doc), indent=1) + "\n")
     return out_dir / "parity.verdict.md", out_dir / "parity.json"
 
 

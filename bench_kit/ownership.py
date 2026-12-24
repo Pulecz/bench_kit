@@ -116,20 +116,30 @@ def made(path, mode=0o777, link=True):
 def closed(path, flags):
     """An `opener` for `open`: a file that only its owner can read, also when it stood there open to others. Somebody else's file
     or link is refused, before a byte of it is changed, and so is a pipe that nobody reads: it would be waited for."""
-    keep = (flags & ~os.O_TRUNC) | os.O_NONBLOCK
+    return _asked(path, flags, 0o600)
+
+
+def own(path, flags):
+    """`closed` for a result, which others may read: the same is refused, and the mode is the usual one, or stays. A file of root's that
+    this user may write to is no stranger's: a mounted disk can show every file as root's."""
+    return _asked(path, flags, 0o666)
+
+
+def _asked(path, flags, mode):
+    keep, ours = (flags & ~os.O_TRUNC) | os.O_NONBLOCK, (os.getuid(),) if mode == 0o600 else (0, os.getuid())
     try:
-        fd = os.open(path, keep | os.O_NOFOLLOW, 0o600)
+        fd = os.open(path, keep | os.O_NOFOLLOW, mode)
     except OSError as e:
         if e.errno != errno.ELOOP or os.lstat(path).st_uid not in (0, os.getuid()):
             raise
-        fd = os.open(path, keep, 0o600)
+        fd = os.open(path, keep, mode)
     try:
         os.set_blocking(fd, True)
         st = os.fstat(fd)
-        if st.st_uid != os.getuid() and not stat.S_ISCHR(st.st_mode):  # a terminal or /dev/null can be root's
+        if st.st_uid not in ours and not stat.S_ISCHR(st.st_mode):  # a terminal or /dev/null can be root's
             raise PermissionError(errno.EPERM, "another user's file", str(path))
         if stat.S_ISREG(st.st_mode):
-            if st.st_mode & 0o077:
+            if mode == 0o600 and st.st_mode & 0o077:
                 os.fchmod(fd, 0o600)
             if flags & os.O_TRUNC:
                 os.ftruncate(fd, 0)
@@ -137,6 +147,24 @@ def closed(path, flags):
         os.close(fd)
         raise
     return fd
+
+
+def planted(path):
+    """Why nothing in the directory `path` is to be trusted although it is this user's and closed: a name in it that another user put
+    there while it was open to others, a link above all. None when there is none; what lies deeper came by one of these names."""
+    for name in os.listdir(path):
+        try:
+            if os.lstat(os.path.join(path, name)).st_uid not in (0, os.getuid()):
+                return f"{path} holds {name!r}, which another user put there"
+        except FileNotFoundError:  # gone since
+            pass
+    return None
+
+
+def write_own(path, text):
+    """`path` with this text, through `own`."""
+    with open(path, "w", opener=own) as fh:
+        fh.write(text)
 
 
 def write_new(path, text, opener=None):

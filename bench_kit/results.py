@@ -14,7 +14,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import clean
+from . import clean, ownership
 
 LARGEST = 1e100  # a value beyond is no measurement, and its square no longer fits a float
 NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
@@ -111,7 +111,7 @@ class Writer:
         lines = [f"# {k}: {self._clean(v)}\n" for k, v in (header or {}).items()] if new else []
         if long := [line[:40] for line in lines if len(line) > HEADER_MAX]:  # `load` would refuse the finished file
             raise ValueError(f"the header line {long[0]!r}... is over {HEADER_MAX} characters")
-        self.fh = open(path, "a", newline="")
+        self.fh = open(path, "a", newline="", opener=ownership.own)
         self.fh.writelines(lines)
         self.w = csv.DictWriter(self.fh, fieldnames=FIELDS, extrasaction="ignore")
         if new:

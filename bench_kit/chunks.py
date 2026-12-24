@@ -45,7 +45,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from . import clean, compare, marker, preflight, rig
+from . import clean, compare, marker, ownership, preflight, rig
 from .probes import disturb
 
 WAITABLE = {"load", "hogs", "marks"}
@@ -72,12 +72,12 @@ class Run:
 
     def save(self):
         self.results.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(json.dumps(clean.doc(self.state), indent=1, sort_keys=True) + "\n")
+        ownership.write_own(self.state_path, json.dumps(clean.doc(self.state), indent=1, sort_keys=True) + "\n")
 
     def verdict(self, line, body=None):
         self.results.mkdir(parents=True, exist_ok=True)
         new = not self.verdict_path.exists()
-        with open(self.verdict_path, "a") as fh:
+        with open(self.verdict_path, "a", opener=ownership.own) as fh:
             if new:
                 fh.write(f"# {self.name} - verdicts\n\n{clean.text(self.spec.get('note', ''))}\n\n")
             fh.write(f"- {time.strftime('%Y-%m-%d %H:%M')} {clean.line(clean.text(line))}\n")

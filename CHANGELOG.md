@@ -3,7 +3,7 @@
 In 0.x a new minor version may rename, remove or change a default; a patch only adds or fixes (D-014). The versions before
 the first public one are in the owner's lab repo.
 
-## 0.4.11 - 2026-12-23
+## 0.4.12 - 2026-12-24
 The first version published. Twenty of 21 claims proven (`TRUST.md`). Since 0.3.1, the copy this one was built on:
 
 Changed:
@@ -16,14 +16,14 @@ Fixed, and numbers change:
 - browserbench: the time of a page's last byte is an invalid row in Firefox (D-149). Its clock stops at the first part of a
   streamed page: 1 to 9 ms for a page of 1.5 s.
 
-After four reviews by another project, of 0.4.7 and of the fixes three times (all fixed before anything was published, but for
+After five reviews by another project, of 0.4.7 and of the fixes four times (all fixed before anything was published, but for
 one accepted risk, D-166: `SECURITY.md`):
 - browserbench: Chromium runs in its own sandbox; a page that gives no answer in time is one invalid run and gets a new browser.
 - report: a CSV without a manifest opens with NOT PUBLISHABLE. results: `nan`, `inf` and anything beyond 1e100 are invalid rows,
   and a line that says how a metric is judged (`# tolerance:` and four more) is refused where it would be lost: twice, under the
-  rows, in capitals, without its colon, or with another bar in a second file. In the files of one side only it judges nothing:
-  the rows read `bar?` and the whole is NOT COMPARABLE, unless the caller gives the bar (D-170). A header line has 4000
-  characters at most.
+  rows, in capitals, without its colon, or with another bar in a second file. Where the files of the two sides do not say the
+  same of a metric it judges nothing: the rows read `bar?` and the whole is NOT COMPARABLE, unless the caller says what holds
+  (D-170, D-171). A header line has 4000 characters at most.
 - compare, parity, crosscheck: an error ends with exit 2, never with the 1 that says FAIL. Above 100 runs a side the `p` is the
   approximation, `p~`.
 - rig, marker, corpus, cmdbench: a directory, a link, a socket's name or an id that another user or a file could have chosen is
@@ -38,8 +38,8 @@ one accepted risk, D-166: `SECURITY.md`):
   readable by their owner only.
 - probes.ptyprobe, probes.region, probes.frames, service: limits on time and memory where a program sends without end.
 - probes.ptyprobe: a program that does not read its input is an error; the probe waited for it without end.
-- browserbench: the manifest holds a page's address without its login and the values of its query, and of a `--before-run`
-  command the program only.
+- browserbench: the manifest holds a page's address only when it is plain from end to end, without the values of its query, and
+  of a `--before-run` command the program only (D-172).
 - every tool: a JSON or TOML file nested too deep, or of another shape, is an ordinary error.
 - probes.ptyprobe: an escape code the screen does not know is dropped whole, and text after an emoji's variation mark is drawn.
 - service: a health address that redirects is not up; a program that holds the port and says nothing holds it.

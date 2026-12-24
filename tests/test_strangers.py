@@ -11,6 +11,7 @@ import os
 import pwd
 import random
 import re
+import resource
 import shutil
 import socket
 import struct
@@ -38,6 +39,23 @@ from tests.common import REPO, tmpdir
 
 def tearDownModule():
     common.check_left()
+
+
+def wait_until(true, seconds=20):
+    end = time.monotonic() + seconds
+    while not true():
+        if time.monotonic() > end:
+            raise AssertionError("it did not come")
+        time.sleep(0.01)
+
+
+def gone(pid):
+    """Has this process ended? A killed one can stand there as a zombie until init has seen it."""
+    try:
+        wait_until(lambda: marker.start_time(pid) is None or Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z", 5)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+    return True
 
 
 class Planted(unittest.TestCase):
@@ -444,10 +462,110 @@ class Files(unittest.TestCase):
             self.assertEqual(browserbench.main(args), 0)
             self.assertEqual(behind.read_text(), text)
             with self.assertRaises(OSError):
-                clean.file(log, opener=ownership.closed)
+                clean.file(log)
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertNotEqual(browserbench.main([*args, "--before-run", "p=true"]), 0)
         self.assertEqual(behind.read_text(), text)
+
+    def test_no_log_is_cleaned_through_anothers_link(self):
+        """The log of a service and of a contender was cleaned by its name after they had ended: swapped for a link while they ran, the
+        file behind it was rewritten."""
+        behind, text = self.d / "behind", "\x1b[1mnot a log\x1b[0m\n"
+        behind.write_text(text)
+
+        def up(log):
+            return log.exists() and "up" in log.read_text()
+
+        def swapped(log):
+            wait_until(lambda: up(log))
+            log.unlink()
+            log.symlink_to(behind)
+            return self.theirs(log)
+        s = service.Service(["sh", "-c", "echo up; exec sleep 60"], lambda: up(self.d / "service.log"), log=self.d / "service.log")
+        s.start()
+        with swapped(self.d / "service.log"), self.assertRaises(OSError):
+            s.stop()
+        self.assertIsNotNone(s.proc.poll())
+        r = rig.Rig("kittest-swap", self.d / "scratch")
+        p = r.spawn_contender(["sh", "-c", "echo up; exec sleep 60"], r.env_for("x"), log_path=self.d / "contender.log")
+        with swapped(self.d / "contender.log"), self.assertRaises(OSError):
+            r.stop_contender(p)
+        self.assertIsNotNone(p.poll())
+        self.assertEqual(behind.read_text(), text)
+        with mock.patch.object(ownership, "own", os.open):  # the control: without the question the file behind is rewritten
+            clean.file(self.d / "contender.log")
+        self.assertEqual(behind.read_text(), "not a log\n")
+
+    def test_no_result_is_written_through_anothers_link(self):
+        """The CSV, the manifest and the package list lie side by side in a directory that can be /tmp, and any link there was followed."""
+        behind, out = self.d / "behind", self.d / "out"
+        behind.write_text("mine")
+        out.mkdir()
+        static = {"host": {"hostname": "h"}}
+        run = types.SimpleNamespace(state={"chunks": {}}, results=out, state_path=out / "c.state.json", verdict_path=out / "c.verdict.md", name="c", spec={})
+
+        def rows():
+            w = results.Writer(out / "r.csv")
+            w.row(contender="c")
+            w.close()
+        writers = {"r.csv": rows, "r.manifest.json": lambda: manifest.write(out / "r.csv", static, "pk", {}, {}),
+                   "r.packages.txt": lambda: manifest.write(out / "r.csv", static, "pk", {}, {}), "parity.verdict.md": lambda: parity.write({}, [], (), [], out),
+                   "parity.json": lambda: parity.write({}, [], (), [], out), "c.state.json": lambda: chunks.Run.save(run),
+                   "c.verdict.md": lambda: chunks.Run.verdict(run, "x")}
+        for name, write in writers.items():
+            f = out / name
+            f.symlink_to(behind)
+            with self.theirs(f), self.assertRaises(OSError, msg=name):
+                write()
+            self.assertEqual(behind.read_text(), "mine", name)
+            with mock.patch.object(ownership, "own", os.open):  # the control: without the question the file behind is written
+                write()
+            self.assertNotEqual(behind.read_text(), "mine", name)
+            behind.write_text("mine")
+            f.unlink()
+            with mock.patch.object(ownership.os, "getuid", lambda real=os.getuid(): real + 1):  # a file of another user's
+                f.write_text("")
+                with self.assertRaises(OSError, msg=name):
+                    write()
+            self.assertEqual(f.read_text(), "", name)
+            for mode in (0o644, 0o600):  # one's own stays as open to others as it was
+                f.chmod(mode)
+                write()
+                self.assertEqual(f.stat().st_mode & 0o777, mode, name)
+            f.unlink()
+            f.symlink_to(self.d / "elsewhere")  # and one's own link is followed
+            write()
+            self.assertTrue(f.is_symlink() and (self.d / "elsewhere").stat().st_size, name)
+            for p in (*out.iterdir(), self.d / "elsewhere"):
+                p.unlink()
+
+    def test_what_was_planted_while_the_scratch_was_open(self):
+        """Closed again it was the rig's own, and `up` wrote its three records through the links that still lay there."""
+        r = rig.Rig("kittest-was-open", self.d / "scratch")
+        self.addCleanup(lambda: r.down())  # the rig that `r` is at the end
+        r.env_for("x")
+        behind = self.d / "behind"
+        behind.write_text("{}")
+        for name in ("load.json", "rig.json", "watch.json", "logs", "home", "new\nline"):
+            planted = r.scratch / name
+            if planted.exists():
+                planted.rename(self.d / f"{name}-aside")
+            planted.symlink_to(behind)
+            with self.theirs(planted), contextlib.redirect_stdout(io.StringIO()):
+                for call in (lambda: r.up(dbus=False, audio=False, gui=False), lambda: r.env_for("x"), r.headroom):
+                    with self.assertRaisesRegex(SystemExit, re.escape(f"holds {name!r}, which another user put there")):
+                        call()
+                self.assertEqual((r.status(), r.down()), ("down", 0))
+            self.assertEqual((behind.read_text(), planted.is_symlink()), ("{}", True), name)
+            planted.unlink()
+        for name in ("load.json", "rig.json", "watch.json"):  # one's own link in a record's place is replaced
+            (r.scratch / name).symlink_to(behind)
+        behind.write_text("")
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = rig.Rig("kittest-was-open", self.d / "scratch", force=True)
+            r.home = self.d
+            r.up(dbus=False, audio=False, gui=False, watch=["behind"])
+        self.assertEqual((behind.read_text(), [p.name for p in r.scratch.iterdir() if p.is_symlink()]), ("", []))
 
     def test_a_queue_writes_through_nothing_planted(self):
         victim = self.d / "victim"
@@ -827,6 +945,29 @@ class Files(unittest.TestCase):
         self.assertFalse(Path(words["home"]).exists())
         self.assertIn("-V", asked)
 
+    def test_a_version_without_end(self):
+        """All that the program printed in 20 s was kept, and what it had started stayed behind."""
+        prog, pid = self.d / "prog", self.d / "pid"
+
+        def asked(script):
+            with open(os.open(prog, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o755), "w") as fh:
+                fh.write("#!/bin/sh\n" + script)
+            return manifest.build_record(prog)["version"]
+        t0, before = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        self.assertEqual(asked("exec cat /dev/zero"), "? (over 64 KB)")
+        self.assertLess(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before, 50_000)
+        child = f"sleep 60 & echo $! > {pid}\n"
+        self.assertEqual(asked(f"{child}exec cat /dev/zero"), "? (over 64 KB)")
+        self.assertTrue(gone(int(pid.read_text())))
+        self.assertLess(time.monotonic() - t0, 10)
+        with mock.patch.object(manifest, "VERSION_S", 1.0):
+            for script in (f"{child}echo 1.2; wait", f"{child}echo 1.2", f"{child}exec >&-; wait"):  # it hangs; a child keeps its output open; it says nothing more
+                self.assertEqual(asked(script), "? (TimeoutExpired)")
+                self.assertTrue(gone(int(pid.read_text())), script)
+        self.assertEqual([asked(s) for s in ("printf 'v 1\\r\\nb\\n\\n'", "echo 1.2; exit 3", f"sleep 60 > /dev/null & echo $! > {pid}; echo 1.2", "head -c 65536 /dev/zero | tr '\\0' x")],
+                         ["v 1\nb", "? (exit 3)", "1.2", "x" * 65536])
+        self.assertTrue(gone(int(pid.read_text())))
+
     def test_the_kernels_command_line(self):
         line = ("BOOT_IMAGE=/vmlinuz root=UUID=11-22 rw resume=/dev/mapper/swap cryptdevice=UUID=33:root rd.luks.name=44=home ip=10.0.0.1::x "
                 "mitigations=off amdgpu.ppfeaturemask=0xffff quiet secretword isolcpus=2-7 video=DP-1:1920x1080@60 loglevel=$(x)")
@@ -1167,6 +1308,44 @@ class Text(unittest.TestCase):
             self.assertEqual(parity.main([str(fast), "--", str(slow)]), 3)
             self.assertNotEqual(parity.main([str(fast), "--", str(slow), "--frame", "1000: m"]), 3)
 
+    def test_the_two_sides_say_another_thing_of_a_metric(self):
+        """With `# fit: ncc 0.95: m` in one file and 0.99999 in the other the higher one held for both, and took a program out that was
+        five times slower: PASS (D-171)."""
+        a, b = self.d / "a.csv", self.d / "b.csv"
+
+        def write(path, value, *head, unit="ms"):
+            path.write_text("\n".join([*head, ",".join(results.FIELDS), *(f"p,1,c,{m},{unit},{r},{v},yes," for m, v in (("m", value), ("k", 50), ("cap", 1), ("cap2", 1), ("ncc", 0.99)) for r in range(1, 7))]) + "\n")
+        cases = [("fit", "ncc 0.95: m", "ncc 0.99999: m", "ncc 0.5: m"), ("fit", "ncc 0.95: m: c", "ncc 0.95: m", "ncc 0.5: m"), ("fit", "ncc 0.95: m: c", "ncc 0.95: m: d", "ncc 0.5: m"),
+                 ("capture", "cap: m", "m: cap", "cap: m"), ("capture", "cap: m", "cap2: m", "cap: m"), ("capture", "cap: m", "cap: m; m: cap2", "cap: m")]
+        seen = set()
+        for what, one, other, mine in cases:
+            for left, right in ((one, other), (other, one)):
+                write(a, 100, f"# {what}: {left}")
+                write(b, 500, f"# {what}: {right}")
+                got = compare.report([a], [b])
+                self.assertEqual((got["status"], got["flagged"]), ("NOT COMPARABLE", 0), got["text"])
+                self.assertIn(f"`# {what}:` says one thing in side A's files and another in side B's", got["text"])
+                with mock.patch.object(compare, "one_sided", lambda *a, **k: {}):  # the control: five times slower, and nothing is flagged
+                    seen.add(compare.report([a], [b])["status"])
+                self.assertEqual(parity.verdict([([a], [b])])["m"]["status"], "NOT COMPARABLE", (left, right))
+                self.assertEqual(compare.report([a], [b], **{what: mine})["status"], "FAIL", (left, right))  # the caller's word is not added to theirs
+                self.assertEqual(parity.verdict([([a], [b])], **{what: mine})["m"]["status"], "FAIL", (left, right))
+            write(b, 500, f"# {what}: {one}")
+            write(a, 100, f"# {what}: {one}")
+            self.assertNotIn("bar?", compare.report([a], [b])["text"])
+        self.assertIn("PASS", seen)
+        self.assertEqual(compare.header_fit([a, b], "ncc 0.5: k"), {"k": ("ncc", 0.5)})
+        self.assertEqual(compare.header_capture([a, b], "cap2: k"), {"cap": {"m"}, "cap2": {"k"}})
+        self.assertEqual(compare.header_capture([a, b], "m: k"), {"cap": set(), "m": {"k"}})
+        self.assertEqual(compare.header_capture([a, b], "k: cap"), {"k": {"cap"}})
+        for one, other in (("s", "ms"), ("ms", "s")):  # 3 ms are nothing; 3 s are five times as long
+            write(a, 0.5, unit=one)
+            write(b, 2.5, unit=other)
+            self.assertEqual(compare.report([a], [b])["status"], "FAIL", (one, other))
+            write(a, 0.5, unit="ms")
+            write(b, 2.5, unit="ms")
+            self.assertEqual(compare.report([a], [b])["status"], "PASS")
+
     def test_two_bars_for_one_metric(self):
         a, b, none, same = (self.headed(f"{n}.csv", *head) for n, head in (("a", ["# tolerance: m=5"]), ("b", ["# tolerance: m=0.5"]), ("none", []), ("same", ["# tolerance: m=5, k=1"])))
         for left, right in (([a, b], [a]), ([a], [b]), ([none, a], [none, b]), ([b], [a, none])):
@@ -1338,24 +1517,35 @@ class Pages(unittest.TestCase):
             close = staticmethod(lambda: None)
 
             def run(self, url, collect, timeout):
-                if "/bad" in url:
-                    raise RuntimeError(f"net::ERR_FAILED at {url}")
+                if "/bad" in url or "/sent" in url:
+                    raise RuntimeError(f"net::ERR_FAILED at {url if '/bad' in url else 'http://h/login?key=hunter2'}")
                 return GOOD, 4.0
-        self.assertEqual(browserbench._program("A=hunter2 B+=hunter2 cat<<<hunter2 x"), "cat")
-        self.assertEqual([browserbench._program(c) for c in ("sh -c 'x hunter2'", "'hunter2", "A=hunter2;x", "")], ["sh", "?", "?", "?"])
-        self.assertEqual([browserbench._public(u) for u in ("about:blank", "http:me:hunter2@h/x", "http://h/@me/x", "file:///a/b", "https://h/?hunter2")],
-                         ["about:blank", "h/x", "http://h/@me/x", "file:///a/b", "https://h/?..."])
+        for cmd, name in (("sh -c 'x hunter2'", "sh"), (" A=hunter2 B='hunter2 x' C=\"hunter2 y\"z  ./a/b-c.sh hunter2", "./a/b-c.sh"), ("cat<<<hunter2 x", "cat"), ("~/bin/x;hunter2", "~/bin/x"),
+                          *((bad, "?") for bad in ("'hunter2", "A=hunter2;x", "", "TOKEN=$(printf hunter2) curl x", "TOKEN=`printf hunter2` curl x", "A=\"$(echo hunter2)\" x", "A=x\\ hunter2 y",
+                                                   "$(hunter2)", "A=hunter2", "B+=hunter2 cat", "hunter2() { x; }", "\"hunter2\" x", "A=hunter2 'x'y", "x\u00e9hunter2 y", "(hunter2)", "x$hunter2"))):
+            self.assertEqual(browserbench._program(cmd), name, cmd)
+        for url, kept in (("http://h/a/b", "http://h/a/b"), ("HTTPS://h.example:81/a~b_c-d.html", "HTTPS://h.example:81/a~b_c-d.html"), ("http://[::1]:8/x", "http://[::1]:8/x"), ("file:///a/b", "file:///a/b"),
+                          ("https://h/?hunter2", "https://h/?..."), ("https://h?a=hunter2&b.c=&hunter2#hunter2", "https://h?a=...&b.c=...&...#..."), ("http://h/#", "http://h/#..."), ("http://h/?", "http://h/?..."),
+                          *((bad, "<left out>") for bad in ("http://me:hunter2@proxy/https://site/x", "http:/me:hunter2@h/", "http:///me:hunter2@h/", "http:me:hunter2@h/x", "http://h/x;jsessionid=hunter2", "http://h/@me/x",
+                                                            "http:\\\\me:hunter2@h", "http://me:hunter2", "http://h/a%20hunter2", "http://h/\u00e9", "data:text/html,hunter2", "about:hunter2", "http://h/x\nhunter2", "hunter2"))):
+            self.assertEqual(browserbench._public(url), kept, url)
+        t0 = time.monotonic()
+        for long in ("A=" * 100_000, "A=x " * 50_000, "x" * 200_000 + "\u00e9", "http://" + "a" * 200_000 + "\u00e9", "http://h/?" + "a&" * 100_000, "a+" * 100_000):
+            browserbench._program(long), browserbench._public(long), browserbench._told(long)
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertEqual(browserbench._told("E: sent on to \"http://k:hunter2@h/\", <http://h/a'b?t=hunter2>, http://h/x?key=hunter2. At 10:20 a/b: c, http:/me:hunter2@h h:80/x?t=hunter2 /x;jsessionid=hunter2 #t=hunter2 timeout=30 a;b"),
+                         "E: sent on to \"<left out>\", <<left out>>, http://h/x?key=.... At 10:20 a/b: c, <left out> <left out> <left out> <left out> timeout=30 a;b")
         url = "http://me:hunter2@h:8080/%s/a?token=\"hunter2&n=hunter2#hunter2"
         with mock.patch.dict(browserbench.DRIVERS, {"chromium": Fake}, clear=True), contextlib.redirect_stdout(io.StringIO()):
-            browserbench.main(["--page", "ok=" + url % "ok", "--page", "bad=" + url % "bad", "--before-run", "ok=PW=hunter2 /bin/true -H hunter2 http://me:hunter2@h/x", "--engines", "chromium",
+            browserbench.main(["--page", "ok=" + url % "ok", "--page", "bad=" + url % "bad", "--page", "sent=http://h/sent", "--before-run", "ok=PW=hunter2 /bin/true -H hunter2 http://me:hunter2@h/x", "--engines", "chromium",
                                "--runs", "1", "--out", str(self.d / "r.csv"), "--no-monitor", "--repo", str(REPO)])
         doc = (self.d / "r.manifest.json").read_text()
         extra = json.loads(doc)
-        self.assertEqual(extra["pages"]["ok"], "http://h:8080/ok/a?token=...&n=...#...")
+        self.assertEqual(extra["pages"], {"ok": "<left out>", "bad": "<left out>", "sent": "http://h/sent"})
         self.assertEqual(extra["before_run"], {"ok": "/bin/true"})
         self.assertNotIn("hunter2", doc)
         self.assertNotIn("hunter2", (self.d / "r.csv").read_text())
-        self.assertIn("net::ERR_FAILED at http://h:8080/bad/a", (self.d / "r.csv").read_text())
+        self.assertEqual({r["note"] for r in results.load(self.d / "r.csv")[1] if r["condition"] != "ok"}, {"RuntimeError: net::ERR_FAILED", "RuntimeError: net::ERR_FAILED at http://h/login?key=..."})
 
     def test_a_page_that_lies_is_one_invalid_run(self):
         answers = {"good": GOOD, "text": {**GOOD, "ttfb": "x"}, "list": [1], "true": {**GOOD, "load": True}, "marks": {**GOOD, "marks": 3},
@@ -1387,7 +1577,7 @@ class Pages(unittest.TestCase):
                     return what, 1.0
                 raise what if isinstance(what, Exception) else ValueError(what)
         rows, out = self.bench({"chromium": Fake}, *said, more=[x for page in said if page != "open" for x in ("--redact-page", page)])
-        hidden = "ValueError: its text is left out, the page is private"
+        hidden = "ValueError: its text is left out, it can hold the page's address"
         self.assertEqual({page: rows[(page, "1")][1] for page in said}, {
             "refused": "ValueError: net::ERR_CONNECTION_REFUSED", "odd": hidden, "late": "ValueError: Timeout 200ms exceeded", "net::ERR_NAME": hidden,
             "marks": "Told: collector returned no number for a mark", "gone": "Hung: no answer within 1 s", "open": "ValueError: at http://h/open"})

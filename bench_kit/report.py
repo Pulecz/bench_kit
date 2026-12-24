@@ -131,7 +131,7 @@ def table(paths, metrics=None, out=clean.say, parity=None, rename=None, fit=None
         out(f"NOT PUBLISHABLE: no manifest, or one that names no rig, beside {', '.join(blind)}: nothing says what the run was "
             "measured on")
     cell = clean.cell
-    fits = compare.merge_fit(compare.header_fit(paths), fit)
+    fits = compare.header_fit(paths, fit)
     keys = sorted({k for m in data.values() for k in m}, key=lambda k: (k[1], k[0]))
     out("| contender | condition | n | " + " | ".join(map(cell, cols)) + " |")
     out("|---|---|---|" + "---|" * len(cols))

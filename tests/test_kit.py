@@ -4027,7 +4027,7 @@ class Browserbench(unittest.TestCase):
             self.assertEqual(m["pages"], {"tags": "http://h:1/tags", "picture": "<redacted>"})
             _h, got = results.load(d / "r.csv")
             failed = [r for r in got if r["condition"] == "picture" and r["valid"] == "no"]
-            self.assertIn("TimeoutError: its text is left out, the page is private", {r["note"] for r in failed})
+            self.assertIn("TimeoutError: its text is left out, it can hold the page's address", {r["note"] for r in failed})
             ends = {r["condition"] for r in got if r["metric"] == "response_end_ms" and r["valid"] == "yes"}
             self.assertEqual(ends, {"tags", "picture"})
             with self.assertRaises(SystemExit):
