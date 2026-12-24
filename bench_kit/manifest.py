@@ -57,11 +57,13 @@ VERSION_MAX, VERSION_S = 1 << 16, 20.0
 def _version(argv):
     """What the tested program says of itself. It is started as a contender is: no credential of the caller's, a HOME of its own that
     is empty and goes after it, no network. It has `VERSION_S` seconds and `VERSION_MAX` bytes, and what it started ends with it, also a
-    program in a session of its own: they have a process namespace, and the kernel ends all of it with its first process."""
+    program in a session of its own: they have a process namespace, and the kernel ends all of it with its first process (`_end`).
+    `setsid`: from `unshare`'s own group the program could end that one, and its number would be known to nobody any more."""
     with tempfile.TemporaryDirectory(prefix="bench-kit-version-", ignore_cleanup_errors=True) as home:
         try:
-            p = subprocess.Popen([rig.NO_NET[0], "--pid", "--fork", "--kill-child", *rig.NO_NET[1:], *map(str, argv)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, env={**rig.passed(os.environ)[0], "HOME": home}, start_new_session=True)
+            p = subprocess.Popen([rig.NO_NET[0], "--pid", "--fork", "--kill-child", *rig.NO_NET[1:], "setsid", *map(str, argv)],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 env={**rig.passed(os.environ)[0], "HOME": home}, start_new_session=True)
         except OSError as e:
             return f"? ({e.__class__.__name__})"
         end, said, there = time.monotonic() + VERSION_S, b"", os.pidfd_open(p.pid)
@@ -76,11 +78,28 @@ def _version(argv):
                 else:
                     return "? (TimeoutExpired)"
         finally:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.wait()
+            _end(p)
             p.stdout.close()
             os.close(there)
     return said.decode(errors="replace").replace("\r\n", "\n").strip() if p.returncode == 0 else f"? (exit {p.returncode})"
+
+
+def _end(p):
+    """End `p`, an `unshare --pid --fork` that is not waited for yet, and all in its namespace. The first process there gets its SIGKILL by a
+    handle: the one that `--kill-child` promises is a death signal, which a program can switch off for itself."""
+    try:
+        os.kill(p.pid, signal.SIGSTOP)  # halted it starts no child and reaps none, so the number read below is its child's
+        os.waitid(os.P_PID, p.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
+        for child in procfs.text(f"/proc/{p.pid}/task/{p.pid}/children").split():
+            fd = os.pidfd_open(int(child))
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+                select.select([fd], [], [], 10.0)  # it is gone after all the others; one that the kernel holds is not waited for
+            finally:
+                os.close(fd)
+    finally:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
 
 
 def _read(path, default="?"):

@@ -3,6 +3,7 @@
 name, a manifest, a git config (journal 0240). Each case is planted for real and must change nothing it should not."""
 import asyncio
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -648,7 +649,7 @@ class Files(unittest.TestCase):
         def fstat(fd):  # a link that was opened itself
             st = handle(fd)
             theirs = stat.S_ISLNK(st.st_mode) and any(os.path.samestat(st, real(p)) for p in names if os.path.lexists(p))
-            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1, st_gid=st.st_gid) if theirs else st
+            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1, st_gid=st.st_gid, st_dev=st.st_dev) if theirs else st
         return mock.patch.multiple(ownership.os, lstat=lstat, fstat=fstat)
 
     def test_a_link_is_asked_and_followed_as_one(self):
@@ -677,6 +678,46 @@ class Files(unittest.TestCase):
                 fh.write("x")
             os.close(w)
             self.assertEqual(out.read(), "x")
+
+    def test_every_link_on_the_way_is_asked(self):
+        """Only the first one was: a second link behind it was followed, whoever had made it, and so was one in the middle (auditer's
+        finding ad3594b0)."""
+        d, handles = self.d, lambda: len(os.listdir("/proc/self/fd"))
+        for sub in ("open", "deep"):
+            (d / sub).mkdir()
+        for name, to in (("mine", "open/second"), ("open/second", "../kept"), ("open/way", "../deep"), ("far", d / "open/way/x"), ("a", "b"), ("b", "a"),
+                         ("new", "deep/made"), ("root", "/")):
+            (d / name).symlink_to(to)
+        before = handles()
+        for how in (ownership.own, ownership.closed):
+            def write(path, how=how):
+                with open(path, "w", opener=how) as fh:
+                    fh.write("x")
+            for path, strange, at in (("mine", "open/second", "kept"), ("open/way/x", "open/way", "deep/x"), ("far", "open/way", "deep/x")):
+                (d / at).write_text("kept")
+                with self.theirs(d / strange), self.assertRaisesRegex(PermissionError, "another user's link") as e:
+                    write(d / path)
+                self.assertEqual(((d / at).read_text(), e.exception.filename), ("kept", str(d / path)))
+                write(d / path)  # all of them are this user's own
+                self.assertEqual((d / at).read_text(), "x")
+            with mock.patch.object(ownership, "NOBODY", os.getuid() + 1):  # root's links, as a container shows them: on the way, but not a file's own
+                with self.theirs(d / "open/way"):
+                    write(d / "far")
+                with self.theirs(d / "open/second"), self.assertRaises(PermissionError):
+                    write(d / "mine")
+            write(d / "new")  # a link of one's own to what is not there yet makes it, as ever
+            (d / "deep/made").unlink()
+            for path, error in (("a", errno.ELOOP), ("a/x", errno.ELOOP), ("none/x", errno.ENOENT), ("kept/x", errno.ENOTDIR), ("kept/", errno.ENOTDIR), ("root", errno.EISDIR)):
+                for call in (write, lambda p: os.open(p, os.O_WRONLY)):  # as the kernel says it
+                    with self.assertRaises(OSError) as e:
+                        call(f"{d}/{path}")
+                    self.assertEqual((e.exception.errno, e.exception.filename), (error, f"{d}/{path}"))
+            fd = os.open(d / "deep", os.O_RDONLY)  # a link of the kernel's in the middle
+            write(f"/dev/fd/{fd}/y")
+            os.close(fd)
+            self.assertEqual((d / "deep/y").read_text(), "x")
+            (d / "deep/y").unlink()
+        self.assertEqual(handles(), before)
 
     def test_the_scratch_is_closed(self):
         """With the umask's mode another user of a shared group could put a `.config` into a contender's HOME (auditer's finding d3805642).
@@ -1034,6 +1075,12 @@ class Files(unittest.TestCase):
             for script in (starts, quiet):  # it ends, and with it a child that would keep its output open
                 self.assertEqual(asked(f"{script}echo 1.2"), "1.2")
                 wait_until(lambda: not left())
+        for first in ("", "os.kill(0, 9)\n"):  # it switches its death signal off, or ends `unshare` by their group too (auditer's finding 70c895ab)
+            with mock.patch.object(manifest, "VERSION_S", 1.0):
+                said = asked(f"exec {sys.executable} -I -c 'import ctypes, os\nctypes.CDLL(None).prctl(1, 0, 0, 0, 0)\nsleep = [\"{child}\", \"60\"]\n"
+                             f"if not os.fork(): os.setsid(); open(\"{up}\", \"w\"); os.execv(sleep[0], sleep)\nwhile not os.path.exists(\"{up}\"): pass\n"
+                             f"{first}try: os.setsid()\nexcept OSError: pass\nos.execv(sleep[0], sleep)'\n")
+            self.assertEqual((left(), up.exists(), said), ([], True, "? (TimeoutExpired)"), first)
         self.assertEqual([asked(s) for s in ("printf 'v 1\\r\\nb\\n\\n'", "echo 1.2; exit 3", "head -c 65536 /dev/zero | tr '\\0' x")],
                          ["v 1\nb", "? (exit 3)", "x" * 65536])
 

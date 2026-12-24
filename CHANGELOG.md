@@ -3,7 +3,7 @@
 In 0.x a new minor version may rename, remove or change a default; a patch only adds or fixes (D-014). The versions before
 the first public one are in the owner's lab repo.
 
-## 0.4.13 - 2026-12-24
+## 0.4.14 - 2026-12-24
 The first version published. Twenty of 21 claims proven (`TRUST.md`). Since 0.3.1, the copy this one was built on:
 
 Changed:
@@ -16,7 +16,7 @@ Fixed, and numbers change:
 - browserbench: the time of a page's last byte is an invalid row in Firefox (D-149). Its clock stops at the first part of a
   streamed page: 1 to 9 ms for a page of 1.5 s.
 
-After six reviews by another project, of 0.4.7 and of the fixes five times (all fixed before anything was published, but for
+After seven reviews by another project, of 0.4.7 and of the fixes six times (all fixed before anything was published, but for
 one accepted risk, D-166: `SECURITY.md`):
 - browserbench: Chromium runs in its own sandbox; a page that gives no answer in time is one invalid run and gets a new browser.
 - report: a CSV without a manifest opens with NOT PUBLISHABLE. results: `nan`, `inf` and anything beyond 1e100 are invalid rows,
@@ -29,7 +29,7 @@ one accepted risk, D-166: `SECURITY.md`):
 - rig, marker, corpus, cmdbench: a directory, a link, a socket's name or an id that another user or a file could have chosen is
   checked before the kit writes, removes or stops anything by it. Variables named like a credential do not reach the program
   measured (D-164, D-169), and it is asked for its version in the same way, with an empty HOME and no network; nor does what a
-  rig of before a restart left written down.
+  rig of before a restart left written down. On the way to a log or a result no link of another user's is followed (D-176).
 - rig: a name that a live run holds is refused, with `force` too (D-168). window: a sway that gives no answer is an error and
   not "no window".
 - manifest: git runs no program that the tested tree's own config names, and a file kept in git-lfs can read as changed;

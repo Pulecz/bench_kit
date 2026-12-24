@@ -12,6 +12,7 @@ import stat
 from pathlib import Path
 
 NOBODY = 65534  # how a container shows the owner of a directory from outside it
+_DIR = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW  # a handle of a directory, no link, that need not be readable
 
 
 def _alone(gid):
@@ -125,23 +126,58 @@ def own(path, flags):
     return _asked(path, flags, 0o666)
 
 
+def _names(text):
+    """The names of a path, the last one first. One that ends in a slash, or has no name at all, is a directory: `.` in it."""
+    names = [n for n in text.split("/") if n]
+    return ["."] * (not names or text.endswith("/")) + names[::-1]
+
+
+def _walked(path, flags, mode):
+    """`path` opened as the kernel opens it, one name after the other, but each link on the way, in the middle too, is held by a handle, asked
+    for its owner and followed by that handle: a name that is given to something else meanwhile changes nothing (D-176)."""
+    names, links, at = _names(path), 0, os.open("/" if path.startswith("/") else ".", _DIR)
+    try:
+        while True:
+            name = names.pop()
+            how = _DIR if names else flags | os.O_NOFOLLOW
+            try:
+                fd = os.open(name, how, mode, dir_fd=at)
+            except OSError as e:
+                if e.errno not in (errno.ELOOP, errno.ENOTDIR):  # what a link says to a file's flags, and to a directory's
+                    raise
+                link = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=at)
+                try:
+                    st, links = os.fstat(link), links + 1
+                    if not stat.S_ISLNK(st.st_mode):
+                        raise
+                    if st.st_uid not in (0, os.getuid()) and not (names and st.st_uid == NOBODY):
+                        raise PermissionError(errno.EPERM, "another user's link") from None
+                    if links > 40:  # the kernel's own limit
+                        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP)) from None
+                    if st.st_dev == os.stat("/proc").st_dev:  # /dev/fd/63: a link of the kernel's, whose text is no path
+                        fd = os.open(name, how & ~os.O_NOFOLLOW, mode, dir_fd=at)
+                    else:
+                        to = os.readlink("", dir_fd=link)
+                        names += _names(to)
+                        if not to.startswith("/"):
+                            continue
+                        fd = os.open("/", _DIR)
+                finally:
+                    os.close(link)
+            if not names:
+                return fd
+            os.close(at)
+            at = fd
+    except OSError as e:
+        e.filename = path  # the whole of it, not the one name
+        raise
+    finally:
+        os.close(at)
+
+
 def _asked(path, flags, mode):
     keep, ours = (flags & ~os.O_TRUNC) | os.O_NONBLOCK, (os.getuid(),) if mode == 0o600 else (0, os.getuid())
-    try:
-        fd = os.open(path, keep | os.O_NOFOLLOW, mode)
-    except OSError as e:
-        if e.errno != errno.ELOOP:
-            raise
-        link = os.open(path, os.O_PATH | os.O_NOFOLLOW)  # the link that was found, by its handle: its name can be given to another one
-        try:
-            st = os.fstat(link)
-            if st.st_uid not in (0, os.getuid()):
-                raise
-            procs = st.st_dev == os.stat("/proc").st_dev  # /dev/fd/63: a link of the kernel's, whose text is no path
-            to = path if procs else os.path.join(os.path.dirname(path), os.readlink("", dir_fd=link))
-        finally:
-            os.close(link)
-        fd = os.open(to, keep, mode)
+    fd = _walked(os.fsdecode(path), keep, mode)
     try:
         os.set_blocking(fd, True)
         st = os.fstat(fd)

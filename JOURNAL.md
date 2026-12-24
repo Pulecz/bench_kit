@@ -6,5 +6,5 @@ built and measured; this journal starts with the public copy.
 ## Index (newest first)
 | #    | date       | title | commits | decisions |
 |------|------------|-------|---------|-----------|
-| 0001 | 2026-12-24 | 0.4.13, the first one published | (this) | D-135 to D-158, D-163, D-164, D-166, D-168 to D-175 |
+| 0001 | 2026-12-24 | 0.4.14, the first one published | (this) | D-135 to D-158, D-163, D-164, D-166, D-168 to D-176 |
 | 0000 | 2026-12-17 | The first public version | (this) | D-121, D-122, D-123, D-130 |
