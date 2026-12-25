@@ -68,7 +68,7 @@ def running(names):
         try:
             if p.name.isdigit() and p.stat().st_uid == os.getuid():
                 c = comm(int(p.name))
-                if c in names and not any(e.startswith(b"BENCH_KIT_RT=") for e in (p / "environ").read_bytes().split(b"\0")):
+                if c in names and not any(e.startswith(b"BENCH_KIT_RT=") for e in procfs.environ(p)):
                     found.add(c)
         except OSError:
             pass

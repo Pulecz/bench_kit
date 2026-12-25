@@ -70,7 +70,7 @@ def _status_kib(pid):
 
 def _carries(pid, needle):
     try:
-        return needle in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        return needle in procfs.environ(f"/proc/{pid}")
     except OSError:
         return False
 

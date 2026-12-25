@@ -126,6 +126,28 @@ class OddName(unittest.TestCase):
         self.assertEqual(procfs.lines("a\x85b\u2028c\x0b\x0c\x1c\rd\n\ne\n"), ["a\x85b\u2028c\x0b\x0c\x1c\rd", "", "e"])
         self.assertEqual((procfs.lines(""), procfs.lines("a")), ([], ["a"]))
 
+    def test_an_environment_is_whole_or_not_there(self):
+        """Read in several reads it ended early, without an error, when the process started another program in between."""
+        pad = {f"PAD_{n:02}": "x" * 400 for n in range(40)}
+        p = subprocess.Popen([*["env"] * 1500, "sleep", "60"], env={"PATH": os.environ["PATH"], "FIRST": "1", **pad, "LAST": "1"})
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        whole = cut = 0
+        while rig.comm(p.pid) != "sleep":  # each `env` starts the next one
+            try:
+                got = procfs.environ(f"/proc/{p.pid}")
+            except PermissionError:  # as it may be for a moment in the middle of a start, when there may be none too
+                continue
+            whole += b"FIRST=1" in got and b"LAST=1" in got
+            cut += (b"FIRST=1" in got) != (b"LAST=1" in got)
+        self.assertGreater(whole, 1000)
+        self.assertEqual(cut, 0)
+
+    def test_no_other_way_to_read_an_environment(self):
+        found = [f"{p.name}:{n}" for top in ("bench_kit", "tools") for p in sorted((REPO / top).rglob("*.py")) if p.name != "procfs.py"
+                 for n, line in enumerate(p.read_text().splitlines(), 1) if re.search(r"(/|[\"'])environ[\"']", line) and "procfs.environ" not in line]
+        self.assertEqual(found, [])
+
     def test_no_other_way_to_split_a_text_of_proc(self):
         proc = re.compile(r"procfs|/proc|meminfo|_read\(|\bproc\b|fdinfo")
         found = [f"{p.name}:{n}" for top in ("bench_kit", "tools") for p in sorted((REPO / top).rglob("*.py")) if p.name != "procfs.py"

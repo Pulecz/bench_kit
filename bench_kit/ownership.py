@@ -11,7 +11,9 @@ import pwd
 import stat
 from pathlib import Path
 
-NOBODY = 65534  # how a container shows the owner of a directory from outside it
+from . import procfs
+
+NOBODY = 65534  # how a container shows every owner from outside it, root too; on a machine of its own an account like any other
 _DIR = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW  # a handle of a directory, no link, that need not be readable
 
 
@@ -40,6 +42,22 @@ def _open(path, st):
         return not _alone(st.st_gid)
 
 
+def _all_known():
+    """Does this process see every account by its own number? In a container it does not."""
+    try:
+        return sum(int(line.split()[2]) for line in procfs.lines(procfs.text("/proc/self/uid_map"))) >= 0xffffffff
+    except OSError:  # a kernel without user namespaces
+        return True
+
+
+def _stranger(st, holder=None):
+    """Is this directory, or this link in the directory `holder`, of neither this user nor root? NOBODY may be root in a container only,
+    and a link of it only where nobody else can write to `holder`: another one from outside could have put it there."""
+    if st.st_uid in (0, os.getuid()):
+        return False
+    return st.st_uid != NOBODY or _all_known() or stat.S_ISLNK(st.st_mode) and _open(holder, os.stat(holder))
+
+
 def mine(path, closed=False):
     """True for a real directory of this user, no link, that nobody else can write to; `closed`: nor read or enter."""
     try:
@@ -61,7 +79,7 @@ def way_in(path):
     names, at, links = list(reversed(Path(os.getcwd(), path).parts[1:])), Path("/"), 0
     while names:
         st, name = os.lstat(at), names.pop()
-        if st.st_uid not in (0, os.getuid(), NOBODY) or name != ".." and not st.st_mode & stat.S_ISVTX and _open(at, st):
+        if _stranger(st) or name != ".." and not st.st_mode & stat.S_ISVTX and _open(at, st):
             return at
         if name == "..":  # no name to swap in there
             at = at.parent
@@ -74,7 +92,7 @@ def way_in(path):
         if not stat.S_ISLNK(st.st_mode):
             at = entry
             continue
-        if st.st_uid not in (0, os.getuid(), NOBODY):
+        if _stranger(st, at):
             return entry
         links += 1
         if links > 40:  # the kernel's own limit
@@ -150,7 +168,7 @@ def _walked(path, flags, mode):
                     st, links = os.fstat(link), links + 1
                     if not stat.S_ISLNK(st.st_mode):
                         raise
-                    if st.st_uid not in (0, os.getuid()) and not (names and st.st_uid == NOBODY):
+                    if _stranger(st, f"/proc/self/fd/{at}"):
                         raise PermissionError(errno.EPERM, "another user's link") from None
                     if links > 40:  # the kernel's own limit
                         raise OSError(errno.ELOOP, os.strerror(errno.ELOOP)) from None

@@ -56,6 +56,7 @@ def find(pid, env=None, pids=None):
 
 
 def wait_window(pid, timeout, env=None, pids=None, period=0.01):
+    """The window once it is there, or None. Not for the time a start takes: it looks every `period`, and each look has a cost."""
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         n = find(pid, env, pids() if callable(pids) else pids)

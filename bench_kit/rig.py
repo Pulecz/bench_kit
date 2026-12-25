@@ -211,7 +211,7 @@ def _off_loopback(pid):
 
 
 def _environ(pid):
-    return dict(x.split("=", 1) for x in Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0") if "=" in x)
+    return dict(x.decode(errors="replace").split("=", 1) for x in procfs.environ(f"/proc/{pid}") if b"=" in x)
 
 
 def watch_snapshot(paths, root):
@@ -607,7 +607,7 @@ class Rig:
             if not p.name.isdigit() or int(p.name) == os.getpid() or gone(int(p.name)):
                 continue
             try:
-                if p.stat().st_uid == os.getuid() and needle in (p / "environ").read_bytes().split(b"\0"):
+                if p.stat().st_uid == os.getuid() and needle in procfs.environ(p):
                     pids.append(int(p.name))
             except OSError:
                 pass
@@ -665,7 +665,7 @@ class Rig:
         try:
             while True:  # a child forked and not yet in its program still shows our namespace and our environment
                 net, env = os.readlink(f"/proc/{pid}/ns/net"), _environ(pid)
-                if (net != mine or not no_net) and (env.get(TOKEN) == str(self.rt) or not private_home):
+                if (net != mine or not no_net) and (env.get(TOKEN) == str(self.rt) and "HOME" in env or not private_home):
                     break
                 if time.monotonic() >= end:
                     break
@@ -892,7 +892,7 @@ class Rig:
             return False
         if entry.get("by_env", True):
             try:
-                return f"{TOKEN}={self.rt}".encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                return f"{TOKEN}={self.rt}".encode() in procfs.environ(f"/proc/{pid}")
             except OSError:
                 return False
         return pid in self.sway_pids()

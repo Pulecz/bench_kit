@@ -5,12 +5,24 @@ A process names itself with any bytes, and the kernel cuts a name at 15 bytes, i
 stands in `stat`, `status` and `comm`, of any user's process. `Path.read_text()` raises UnicodeDecodeError there, which is
 a ValueError, so an `except OSError` around it lets one odd name end a run, or a kill half done. Every text read of /proc
 goes through here (tests/test_procfs.py refuses another); each byte that is no UTF-8 reads U+FFFD."""
+import os
 from pathlib import Path
 
 
 def text(path):
     """The file's text. OSError as from any read: the process is gone, or is not ours to read."""
     return Path(path).read_bytes().decode("utf-8", "replace")
+
+
+def environ(proc):
+    """What the process at `/proc/PID` was started with: its `NAME=value` entries, as bytes. OSError as from `text`. It is one read, with
+    room for all that Linux takes, 6 MB: when the process starts another program between two reads, the second gives nothing and no error,
+    and the text ends early. In the moment of such a start there may be none at all."""
+    fd = os.open(f"{proc}/environ", os.O_RDONLY)
+    try:
+        return os.read(fd, 8 << 20).split(b"\0")
+    finally:
+        os.close(fd)
 
 
 def lines(content):

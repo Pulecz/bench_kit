@@ -3077,6 +3077,22 @@ class Isolation(unittest.TestCase):
         self.spawn(env={"PATH": os.environ["PATH"]}, no_net=False, private_home=False)
         self.assertEqual(self.r.isolation["home"], {"the caller's, as asked": 1})
 
+    def test_an_environment_that_ends_early_is_read_again(self):
+        """A good program was stopped: its environment was read while it started the next one, and the text ended behind the token."""
+        real, cut = rig._environ, []
+
+        def environ(pid):
+            env = real(pid)
+            if cut or rig.TOKEN not in env:
+                return env
+            cut.append(pid)
+            return {rig.TOKEN: env[rig.TOKEN]}
+        with mock.patch.object(rig, "_environ", environ):
+            self.spawn(no_net=False)
+        self.assertEqual((len(cut), self.r.isolation["home"]), (1, {"in the scratch, emptied for this run": 1}))
+        with mock.patch.object(rig.Rig.check_contender, "__defaults__", (True, True, 0.2)):  # one that has none is refused, after the wait
+            self.refused("has no HOME", env={"PATH": os.environ["PATH"], rig.TOKEN: str(self.r.rt)}, no_net=False)
+
     def test_other_cpus_are_refused(self):
         here = os.sched_getaffinity(0)
         if len(here) < 2:

@@ -3,7 +3,7 @@
 In 0.x a new minor version may rename, remove or change a default; a patch only adds or fixes (D-014). The versions before
 the first public one are in the owner's lab repo.
 
-## 0.4.14 - 2026-12-24
+## 0.4.15 - 2026-12-25
 The first version published. Twenty of 21 claims proven (`TRUST.md`). Since 0.3.1, the copy this one was built on:
 
 Changed:
@@ -16,7 +16,7 @@ Fixed, and numbers change:
 - browserbench: the time of a page's last byte is an invalid row in Firefox (D-149). Its clock stops at the first part of a
   streamed page: 1 to 9 ms for a page of 1.5 s.
 
-After seven reviews by another project, of 0.4.7 and of the fixes six times (all fixed before anything was published, but for
+After eight reviews by another project, of 0.4.7 and of the fixes seven times (all fixed before anything was published, but for
 one accepted risk, D-166: `SECURITY.md`):
 - browserbench: Chromium runs in its own sandbox; a page that gives no answer in time is one invalid run and gets a new browser.
 - report: a CSV without a manifest opens with NOT PUBLISHABLE. results: `nan`, `inf` and anything beyond 1e100 are invalid rows,
@@ -29,7 +29,8 @@ one accepted risk, D-166: `SECURITY.md`):
 - rig, marker, corpus, cmdbench: a directory, a link, a socket's name or an id that another user or a file could have chosen is
   checked before the kit writes, removes or stops anything by it. Variables named like a credential do not reach the program
   measured (D-164, D-169), and it is asked for its version in the same way, with an empty HOME and no network; nor does what a
-  rig of before a restart left written down. On the way to a log or a result no link of another user's is followed (D-176).
+  rig of before a restart left written down. On the way to a log or a result no link of another user's is followed (D-176,
+  D-177).
 - rig: a name that a live run holds is refused, with `force` too (D-168). window: a sway that gives no answer is an error and
   not "no window".
 - manifest: git runs no program that the tested tree's own config names, and a file kept in git-lfs can read as changed;
@@ -50,6 +51,7 @@ one accepted risk, D-166: `SECURITY.md`):
 Fixed:
 - probes.sinktap: its lock file names rustix 1.1.7. The one before had an advisory (RUSTSEC-2026-0486) in functions the probe
   never calls.
+- rig: a program is no longer stopped because its environment was read in the moment in which it started the next program.
 - probes.region: one screen capture that times out costs its run, not the rest of the batch (D-146).
 
 Added:

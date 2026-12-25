@@ -160,10 +160,10 @@ class Result:
 
 def survivors(token, proc=None):
     """[(comm, pid)] of this user's processes whose environment holds `TOKEN=token`. Only read."""
-    want, uid, out = f"{TOKEN}={token}".encode() + b"\0", os.getuid(), []
+    want, uid, out = f"{TOKEN}={token}".encode(), os.getuid(), []
     for d in Path(proc or "/proc").glob("[0-9]*"):
         try:
-            if d.stat().st_uid != uid or want not in (d / "environ").read_bytes():
+            if d.stat().st_uid != uid or want not in procfs.environ(d):
                 continue
             out.append((procfs.text(d / "comm").strip(), int(d.name)))
         except (OSError, ValueError):
