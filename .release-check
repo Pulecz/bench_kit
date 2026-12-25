@@ -1,3 +1,3 @@
 # .release-check - the rulings release-check reads for the public bench_kit. Kept in the lab as docs/public/release-check;
 # the sync writes it here (D-130). Tab-separated: accept <class> <path> <count> <reason>, at exactly <count> hits.
-read-through	f1321b5102d034edc15e9af9967129e61679329b	2026-12-24
+read-through	2cc5e43fab9a981db9abf58d173330ea377b4401	2026-12-25
