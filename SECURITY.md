@@ -10,6 +10,11 @@ one as soon as Firefox is up; a program of another user that is faster can take 
 through it (D-166, an accepted risk). **Use `browserbench` with Firefox on single-user machines only.** The kit opens no
 other port.
 
-Report a problem as an ordinary issue (`CONTRIBUTING.md`). If it would let a benchmarked program or a web page do more to a
-user than that program could do anyway, do not write the details in a public issue: say only that you have such a report,
-and wait for an answer. No fix time is promised.
+## How to report
+Privately, on GitHub: https://github.com/Pulecz/bench_kit/security/advisories/new (the Security tab, "Report a
+vulnerability"). Please open no public issue for it. A security problem is one that lets a benchmarked program, a web page or
+another user of the machine do more to you than they could do anyway.
+
+Include what you found, how to reproduce it, and the version (`cat VERSION`). You get a reply that the report was seen; no
+fix time is promised. The release that fixes it names the hole in its `CHANGELOG.md`, and you, unless you ask not to be named.
+Please do not publish the details before that release, or 90 days after your report, whichever comes first.

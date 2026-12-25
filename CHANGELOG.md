@@ -3,7 +3,7 @@
 In 0.x a new minor version may rename, remove or change a default; a patch only adds or fixes (D-014). The versions before
 the first public one are in the owner's lab repo.
 
-## 0.4.15 - 2026-12-25
+## 0.4.16 - 2026-12-25
 The first version published. Twenty of 21 claims proven (`TRUST.md`). Since 0.3.1, the copy this one was built on:
 
 Changed:

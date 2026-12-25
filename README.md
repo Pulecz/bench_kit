@@ -9,7 +9,7 @@ It was vibecoded: pulec had it written by Claude Opus 5.5, Claude Opus 5.6 and C
 [llm_slop_rules](https://git.pulec.foo/llm_slop_rules). No human wrote it line by line. Treat it as potentially
 dangerous: it may contain hallucinated code.
 
-Version 0.4.15, the first one published. Built and measured on one person's machines.
+Version 0.4.16, the first one published. Built and measured on one person's machines.
 
 ## Not proven yet - read this before you quote a number
 The kit has 21 claims, each with its own test. **Twenty have passed, one has not** ([TRUST.md](TRUST.md) has them
@@ -98,9 +98,10 @@ this kit is for.
 - Tests: `make test` (about three minutes; `make test-nogui` without the headless sway).
 
 ## Feedback
-Tell us where it measures wrong or gets in the way: https://git.pulec.foo/bench_kit/issue-new.html. The form is
-moderated, and no response time is promised. Changes: [CONTRIBUTING.md](CONTRIBUTING.md).
-This repo's home is https://git.pulec.foo/bench_kit; a copy on GitHub is a mirror of it.
+Tell us where it measures wrong or gets in the way: https://github.com/Pulecz/bench_kit/issues. No response time is
+promised. Changes: [CONTRIBUTING.md](CONTRIBUTING.md). A security problem goes to GitHub too, privately, as
+[SECURITY.md](SECURITY.md) says.
+This repo's home is https://git.pulec.foo/bench_kit; GitHub holds a copy of the code, and the issues.
 
 ## License
 GPL-3.0-or-later ([LICENSE](LICENSE)).

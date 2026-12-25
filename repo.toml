@@ -1,0 +1,9 @@
+# Read by the git site that is this repo's home: who wrote it, and where its issues are (D-178).
+
+[provenance]
+design = "llm"
+code = "llm"
+text = "Vibecoded: pulec had it written by Claude, following llm_slop_rules. It may contain hallucinated code."
+
+[issues]
+url = "https://github.com/Pulecz/bench_kit/issues"
