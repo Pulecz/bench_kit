@@ -645,15 +645,16 @@ class Files(unittest.TestCase):
     def theirs(self, *paths):
         """These places read as another user's."""
         real, handle, names = os.lstat, os.fstat, {str(p) for p in paths}
+        as_theirs = lambda st: types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1, st_gid=st.st_gid, st_dev=st.st_dev, st_ino=st.st_ino)  # noqa: E731
 
         def lstat(path, **kw):
             st = real(path, **kw)
-            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1, st_gid=st.st_gid) if str(path) in names else st
+            return as_theirs(st) if str(path) in names else st
 
         def fstat(fd):  # a link that was opened itself
             st = handle(fd)
             theirs = stat.S_ISLNK(st.st_mode) and any(os.path.samestat(st, real(p)) for p in names if os.path.lexists(p))
-            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=os.getuid() + 1, st_gid=st.st_gid, st_dev=st.st_dev) if theirs else st
+            return as_theirs(st) if theirs else st
         return mock.patch.multiple(ownership.os, lstat=lstat, fstat=fstat)
 
     def test_a_link_is_asked_and_followed_as_one(self):
@@ -730,9 +731,10 @@ class Files(unittest.TestCase):
             (d / name).symlink_to(to)
         whole, some = "         0          0 4294967295\n", "         0       1000          1\n         1     100000      65536\n"  # it is mapped in both
 
-        def asked(theirs, *paths, knows=some):  # which of these are followed, by the look before a write and by the write
+        def asked(theirs, *paths, knows=some, links=(), shared=()):  # which of these are followed, by the look before a write and by the write
             text = mock.Mock(side_effect=knows) if knows is OSError else lambda p: {"/proc/self/uid_map": knows}[p]
-            with self.theirs(d / theirs), mock.patch.object(ownership, "NOBODY", os.getuid() + 1), mock.patch.object(procfs, "text", text):
+            with self.theirs(*(d / t for t in theirs.split())), mock.patch.multiple(ownership, NOBODY=os.getuid() + 1, LINKS=links, SHARED=shared), \
+                    mock.patch.object(procfs, "text", text):
                 got = []
                 for path in paths:
                     got.append(ownership.way_in(d / path) is None)
@@ -746,19 +748,42 @@ class Files(unittest.TestCase):
         for link, *paths in links:
             for knows in (whole, OSError):  # a kernel without user namespaces has no such file
                 self.assertEqual(asked(link, *paths, knows=knows), [False] * 2 * len(paths), link)
-            self.assertEqual(asked(link, *paths), [True] * 2 * len(paths), link)
+            # in a container too, whoever holds it: that directory's owner may be the stranger (auditer's finding 1bde21f0)
+            for theirs in (link, f"open {link}"):
+                self.assertEqual(asked(theirs, *paths), [False] * 2 * len(paths), theirs)
+                self.assertEqual(asked(theirs, *paths, links=("/not/there", d / "open")), [True] * 2 * len(paths), theirs)  # the system's place
         self.assertEqual([asked("deep", "deep/x/file", knows=knows)[0] for knows in (whole, OSError, some)], [False, False, True])  # a directory
         for mode in (0o777, 0o1777):  # who can write there can have made the link
             (d / "open").chmod(mode)
             for link, *paths in links:
-                self.assertEqual(asked(link, *paths), [False] * 2 * len(paths), link)
+                self.assertEqual(asked(link, *paths, links=(d / "open",)), [False] * 2 * len(paths), link)
+        # sticky keeps others out, and not the directory's owner: only the system's own is one to work under
+        self.assertEqual([asked("open", "open/file", shared=shared)[0] for shared in ((), (d / "deep",), (d / "open",))], [False, False, True])
+        (d / "open").chmod(0o777)
+        self.assertFalse(asked("open", "open/file", shared=(d / "open",))[0])  # and that only while it is sticky
         (d / "open").chmod(0o755)
         try:
             self.let_user_1_write(d / "open")
         except OSError:
             return  # a filesystem without access lists
         for link, *paths in links:
-            self.assertEqual(asked(link, *paths), [False] * 2 * len(paths), link)
+            self.assertEqual(asked(link, *paths, links=(d / "open",)), [False] * 2 * len(paths), link)
+
+    def test_a_link_of_the_kernels_lies_on_a_mounted_proc(self):
+        """Without one, `/proc` is a directory of the disk, and every link on that disk was opened by name, the ones behind it unasked."""
+        real, d = os.stat, self.d.resolve()
+        (d / "first").symlink_to("second")
+        (d / "second").symlink_to("file")
+
+        def none_mounted(path, **kw):
+            if str(path).startswith("/proc/self/") and not str(path).startswith("/proc/self/fd/"):
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+            return real(d if path == "/proc" else path, **kw)
+        for proc in (real, none_mounted):
+            with mock.patch.object(ownership.os, "stat", proc), self.theirs(d / "second"), self.assertRaises(PermissionError):
+                open(d / "first", "w", opener=ownership.own).close()
+        self.assertFalse((d / "file").exists())
+        self.assertEqual([ownership._on_proc(real(p)) for p in ("/proc", "/proc/self/fd", "/", d)], [True, True, False, False])
 
     def test_in_a_container(self):
         """In one where `/`, `/dev` and `/proc/self` show as 65534's a result is written, and so is what goes to a shell's `>(cmd)`."""
@@ -766,11 +791,11 @@ class Files(unittest.TestCase):
         if subprocess.run([*box, "true"], capture_output=True).returncode:
             self.skipTest("no user namespaces here")
         code = (f"import os, sys\nsys.path.insert(0, {str(REPO)!r})\nfrom bench_kit import ownership\nassert os.stat(\"/\").st_uid == 65534\n"
-                f"print(ownership.way_in({str(self.d)!r}))\nr, w = os.pipe()\n"
+                f"print(ownership.way_in({str(self.d)!r}), ownership.way_in(\"/var/run/user\"), ownership.way_in(\"/dev/shm/x\"))\nr, w = os.pipe()\n"
                 f"for to in ({str(self.d / 'out')!r}, f\"/dev/fd/{{w}}\", \"/dev/stdout\"):\n    with open(to, \"w\", opener=ownership.own) as fh: fh.write(\"x\")\n"
                 "print(os.read(r, 9))\n")
         r = subprocess.run([*box, sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=20)
-        self.assertEqual((r.stdout, (self.d / "out").read_text()), ("xNone\nb'x'\n", "x"), r.stderr)
+        self.assertEqual((r.stdout, (self.d / "out").read_text()), ("xNone None None\nb'x'\n", "x"), r.stderr)
 
     def test_the_scratch_is_closed(self):
         """With the umask's mode another user of a shared group could put a `.config` into a contender's HOME (auditer's finding d3805642).

@@ -14,6 +14,7 @@ from pathlib import Path
 from . import procfs
 
 NOBODY = 65534  # how a container shows every owner from outside it, root too; on a machine of its own an account like any other
+LINKS, SHARED = ("/", "/dev", "/var"), ("/tmp", "/var/tmp", "/dev/shm")  # the system's own places: which hold links, which are open to all
 _DIR = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW  # a handle of a directory, no link, that need not be readable
 
 
@@ -50,12 +51,37 @@ def _all_known():
         return True
 
 
-def _stranger(st, holder=None):
-    """Is this directory, or this link in the directory `holder`, of neither this user nor root? NOBODY may be root in a container only,
-    and a link of it only where nobody else can write to `holder`: another one from outside could have put it there."""
+def _one_of(st, places):
+    """Is it one of these directories, under whatever name it was reached?"""
+    for p in places:
+        try:
+            if os.path.samestat(st, os.stat(p)):
+                return True
+        except OSError:  # there is none here
+            pass
+    return False
+
+
+def _on_proc(st):
+    """Does it lie on /proc? Where none is mounted, `/proc` is a directory of the disk and holds no `self`."""
+    try:
+        return st.st_dev == os.stat("/proc/self/").st_dev
+    except OSError:
+        return False
+
+
+def _stranger(st, at):
+    """Is the directory `at`, or a link in it, of neither this user nor root? In a container NOBODY is everybody from outside, root and
+    another user alike. That nobody but the owner can write to a directory says nothing there, since the owner may be the stranger. So a
+    link of NOBODY counts as root's only in the system's own places, and so does a directory that others can write to (D-180)."""
     if st.st_uid in (0, os.getuid()):
         return False
-    return st.st_uid != NOBODY or _all_known() or stat.S_ISLNK(st.st_mode) and _open(holder, os.stat(holder))
+    if st.st_uid != NOBODY or _all_known():
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        holder = os.stat(at)
+        return not (_on_proc(holder) or _one_of(holder, LINKS)) or _open(at, holder)
+    return _open(at, st) and not _one_of(st, SHARED)
 
 
 def mine(path, closed=False):
@@ -79,7 +105,7 @@ def way_in(path):
     names, at, links = list(reversed(Path(os.getcwd(), path).parts[1:])), Path("/"), 0
     while names:
         st, name = os.lstat(at), names.pop()
-        if _stranger(st) or name != ".." and not st.st_mode & stat.S_ISVTX and _open(at, st):
+        if _stranger(st, at) or name != ".." and not st.st_mode & stat.S_ISVTX and _open(at, st):
             return at
         if name == "..":  # no name to swap in there
             at = at.parent
@@ -172,7 +198,7 @@ def _walked(path, flags, mode):
                         raise PermissionError(errno.EPERM, "another user's link") from None
                     if links > 40:  # the kernel's own limit
                         raise OSError(errno.ELOOP, os.strerror(errno.ELOOP)) from None
-                    if st.st_dev == os.stat("/proc").st_dev:  # /dev/fd/63: a link of the kernel's, whose text is no path
+                    if _on_proc(st):  # /dev/fd/63: a link of the kernel's, whose text is no path
                         fd = os.open(name, how & ~os.O_NOFOLLOW, mode, dir_fd=at)
                     else:
                         to = os.readlink("", dir_fd=link)
