@@ -2,3 +2,4 @@
 # the sync writes it here (D-130). Tab-separated: accept <class> <path> <count> <reason>, at exactly <count> hits.
 read-through	639af8c31f2d665c3e6810cfe298063deec66855	2026-12-25
 read-through	d74c91a3746c000ac6f0e2195ad240e08950b9d8	2026-12-30
+read-through	82a1203ef621	2026-12-30
