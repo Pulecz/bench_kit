@@ -11,6 +11,41 @@ dangerous: it may contain hallucinated code.
 
 Version 0.4.18, the first one published. Built and measured on one person's machines.
 
+**Not all of it is proven yet.** The kit has 21 claims, each with its own test: twenty have passed, one has not, the
+absolute screen time. Read [what that means](#not-proven-yet---read-this-before-you-quote-a-number) before you quote a number.
+
+## What you get
+A table that says how many runs stand behind each number. Two compressors packed the same folder of licence texts here:
+```
+$ python -I examples/compressors.py /tmp/bench
+| contender | condition | n | cpu_pct | peak_rss_kib | size_kib | wall_s |
+|---|---|---|---|---|---|---|
+| gzip-6 | licences | 5 | 103.200 | 21972.000 | 405.900 | 0.040 |
+| zstd-3 | licences | 5 | 112.100 | 7736.000 | 122.600 | 0.006 |
+```
+These are medians from one machine and say nothing about yours. Beside the table lies a record with the machine, the kernel and
+each version, and `tools/compare.py` says whether two such results differ by more than their spread.
+
+## Start
+Arch Linux, from a checkout:
+```
+sudo pacman -S --needed python python-numpy python-pyte sway grim foot wev libxkbcommon dbus pipewire wireplumber \
+    iproute2 util-linux time
+python -I tools/known.py                       # about a minute: is the kit right on this machine?
+python -I examples/compressors.py /tmp/bench   # gzip against zstd, a table and a full record
+```
+`known` says why when it cannot run a case. Optional: `perf` (clock and instructions), `python-evdev` (keys on your real
+display), `rust` (`probes.sinktap`).
+
+A window program, timed from its start to its first picture, is about ten lines: the docstring of `bench_kit/rig.py`.
+Compare two result files with `python -I tools/compare.py A.csv -- B.csv`.
+
+Two rules worth knowing:
+- A difference counts only when it is over 5 % (and 3 ms) **and** over the spread of the runs, with five runs or more a
+  side. Anything else is shown as "not comparable" or "informal", never as a pass.
+- The rig refuses to start when other programs keep the processor busy, and says which. A run they disturbed later is
+  marked busy in every report; the mark never changes a verdict.
+
 ## Not proven yet - read this before you quote a number
 The kit has 21 claims, each with its own test. **Twenty have passed, one has not** ([TRUST.md](TRUST.md) has them
 all, with the evidence and the bar). The one is the absolute screen time, and what that means for you:
@@ -28,6 +63,14 @@ Two that passed and still need care:
 - **First sound** (C-15): the time moves in steps of the sound buffer, 21 ms at a desktop's usual size.
 
 Version 1.0.0 comes when all 21 pass. Checks found real faults on the way, one of them in every version before 0.3.0.
+
+## Platforms
+- **Arch Linux with sway: supported.** Tested on an AMD workstation, an AMD desktop and an Intel notebook.
+- **Other Linux distributions:** not tested. The rig needs sway (1.12 here), PipeWire, util-linux and a kernel that lets a
+  user create a network namespace. Package lists in a record come from `pacman`.
+- **X11 desktops, macOS, Windows:** not supported. The command-line half alone may work on X11; nobody has tried.
+
+Running benches on several machines at once is left out of this version.
 
 ## What is in it
 Each module's docstring is its manual (`python -c "import bench_kit.rig; help(bench_kit.rig)"`).
@@ -50,34 +93,6 @@ Each module's docstring is its manual (`python -c "import bench_kit.rig; help(be
 | `browserbench` | page times in Chromium and Firefox |
 | `known` | the kit's instruments against work of known size, on your machine |
 
-## Try it
-Arch Linux, from a checkout:
-```
-sudo pacman -S --needed python python-numpy python-pyte sway grim foot wev libxkbcommon dbus pipewire wireplumber \
-    iproute2 util-linux time
-python -I tools/known.py                       # about a minute: is the kit right on this machine?
-python -I examples/compressors.py /tmp/bench   # gzip against zstd, a table and a full record
-```
-`known` says why when it cannot run a case. Optional: `perf` (clock and instructions), `python-evdev` (keys on your real
-display), `rust` (`probes.sinktap`).
-
-A window program, timed from its start to its first picture, is about ten lines: the docstring of `bench_kit/rig.py`.
-Compare two result files with `python -I tools/compare.py A.csv -- B.csv`.
-
-Two rules worth knowing:
-- A difference counts only when it is over 5 % (and 3 ms) **and** over the spread of the runs, with five runs or more a
-  side. Anything else is shown as "not comparable" or "informal", never as a pass.
-- The rig refuses to start when other programs keep the processor busy, and says which. A run they disturbed later is
-  marked busy in every report; the mark never changes a verdict.
-
-## Platforms
-- **Arch Linux with sway: supported.** Tested on an AMD workstation, an AMD desktop and an Intel notebook.
-- **Other Linux distributions:** not tested. The rig needs sway (1.12 here), PipeWire, util-linux and a kernel that lets a
-  user create a network namespace. Package lists in a record come from `pacman`.
-- **X11 desktops, macOS, Windows:** not supported. The command-line half alone may work on X11; nobody has tried.
-
-Running benches on several machines at once is left out of this version.
-
 ## Why not ...
 Each by its own documentation, read again on 2026-12-17; hyperfine is the only one that was also run here.
 
@@ -90,6 +105,16 @@ Each by its own documentation, read again on 2026-12-17; hyperfine is the only o
 
 None of the four measures a desktop program's window, the effect of a key, or a program that stays open. That is what
 this kit is for.
+
+## Related projects
+| project | what it is for |
+|---|---|
+| [llm_slop_rules](https://github.com/Pulecz/llm_slop_rules) | rules and checks for building software with a coding agent |
+| [llm_lessons_learned](https://github.com/Pulecz/llm_lessons_learned) | what coding agents got wrong, in eight kinds of code |
+| [fuguhiki](https://github.com/Pulecz/fuguhiki) | a security second look at code that agents wrote |
+| [vodlore](https://github.com/Pulecz/vodlore) | a searchable website made from a streamer's YouTube archive |
+
+All of them follow llm_slop_rules, where a benchmark has an id and a bar before it runs.
 
 ## More
 - [DESIGN.md](DESIGN.md): why it is built this way, and the decisions the code cites.
