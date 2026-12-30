@@ -6,10 +6,10 @@ sway), sends it keys, watches its screen, its processes and the rest of the mach
 calling noise a result.
 
 It was vibecoded: pulec had it written by Claude Opus 5.5, Claude Opus 5.6 and Claude Fable 5.1, following
-[llm_slop_rules](https://git.pulec.foo/llm_slop_rules). No human wrote it line by line. Treat it as potentially
+[llm_slop_rules](https://github.com/Pulecz/llm_slop_rules). No human wrote it line by line. Treat it as potentially
 dangerous: it may contain hallucinated code.
 
-Version 0.4.17, the first one published. Built and measured on one person's machines.
+Version 0.4.18, the first one published. Built and measured on one person's machines.
 
 ## Not proven yet - read this before you quote a number
 The kit has 21 claims, each with its own test. **Twenty have passed, one has not** ([TRUST.md](TRUST.md) has them
@@ -101,7 +101,6 @@ this kit is for.
 Tell us where it measures wrong or gets in the way: https://github.com/Pulecz/bench_kit/issues. No response time is
 promised. Changes: [CONTRIBUTING.md](CONTRIBUTING.md). A security problem goes to GitHub too, privately, as
 [SECURITY.md](SECURITY.md) says.
-This repo's home is https://git.pulec.foo/bench_kit; GitHub holds a copy of the code, and the issues.
 
 ## License
 GPL-3.0-or-later ([LICENSE](LICENSE)).

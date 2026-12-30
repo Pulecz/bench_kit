@@ -761,6 +761,14 @@ class Files(unittest.TestCase):
         self.assertEqual([asked("open", "open/file", shared=shared)[0] for shared in ((), (d / "deep",), (d / "open",))], [False, False, True])
         (d / "open").chmod(0o777)
         self.assertFalse(asked("open", "open/file", shared=(d / "open",))[0])  # and that only while it is sticky
+        # in a place open to all anybody can have made a directory and closed it since (auditer's finding 9ca8eee3): /home passes, this not
+        (d / "open").chmod(0o1777)
+        (d / "open/theirs/mine").mkdir(parents=True)
+        (d / "open/away").symlink_to(d / "deep")
+        ways = ("open/theirs/file", "open/theirs/mine/file", "open/file", "open/../deep/x/file", "open/away/x/file")
+        for theirs, passes in (("open open/theirs deep", (False, False, True, True, True)), ("open open/theirs/mine", (True, False, True, True, True))):
+            self.assertEqual(asked(theirs, *ways, shared=(d / "open",))[::2], list(passes), theirs)
+        self.assertTrue(asked("open/theirs", "open/theirs/file", shared=(d / "deep",))[0])  # the same one elsewhere
         (d / "open").chmod(0o755)
         try:
             self.let_user_1_write(d / "open")
