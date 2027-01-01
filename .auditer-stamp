@@ -1,0 +1,11 @@
+format = 1
+fuguhiki = "0.5.17"
+date = "2027-01-01"
+project = "bench_kit"
+commit = "fe09eab7069deacdb7ecc5b497b1a353ef017b3a"
+floor = "actionlint 1.7.12-1, deno lint 2.9.10-1, eslint 10.17.0-1, gitleaks 8.30.1-1, osv-scanner 2.8.1-1, shellcheck 0.12.0-11, zizmor 1.33.1-1"
+review = "27 commits by range runs"
+fixed = 136
+accepted = 5
+open = 0
+mac = "226e159ee2e19b01df47814937aa7c8bbd75625d855095f211bdb64f013a04ec"
