@@ -731,9 +731,13 @@ class Files(unittest.TestCase):
             (d / name).symlink_to(to)
         whole, some = "         0          0 4294967295\n", "         0       1000          1\n         1     100000      65536\n"  # it is mapped in both
 
+        real = ownership._open
+
         def asked(theirs, *paths, knows=some, links=(), shared=()):  # which of these are followed, by the look before a write and by the write
+            # the directories above `d` count as closed to others, as those above /home are: a temp dir lies in one open to all
             text = mock.Mock(side_effect=knows) if knows is OSError else lambda p: {"/proc/self/uid_map": knows}[p]
-            with self.theirs(*(d / t for t in theirs.split())), mock.patch.multiple(ownership, NOBODY=os.getuid() + 1, LINKS=links, SHARED=shared), \
+            with self.theirs(*(d / t for t in theirs.split())), mock.patch.multiple(ownership, NOBODY=os.getuid() + 1, LINKS=links, SHARED=shared,
+                    _open=lambda p, st: p not in d.parents and real(p, st)), \
                     mock.patch.object(procfs, "text", text):
                 got = []
                 for path in paths:
@@ -768,7 +772,10 @@ class Files(unittest.TestCase):
         ways = ("open/theirs/file", "open/theirs/mine/file", "open/file", "open/../deep/x/file", "open/away/x/file")
         for theirs, passes in (("open open/theirs deep", (False, False, True, True, True)), ("open open/theirs/mine", (True, False, True, True, True))):
             self.assertEqual(asked(theirs, *ways, shared=(d / "open",))[::2], list(passes), theirs)
-        self.assertTrue(asked("open/theirs", "open/theirs/file", shared=(d / "deep",))[0])  # the same one elsewhere
+        # and so in any other that is open to all: it need not be one the kit knows by name (auditer's finding 920bb5b3)
+        for theirs, passes in (("open/theirs", (False, False, True, True, True)), ("open/theirs/mine", (True, False, True, True, True))):
+            self.assertEqual(asked(theirs, *ways, shared=(d / "deep",))[::2], list(passes), theirs)
+        self.assertEqual(asked("deep/x", "deep/x/file")[::2], [True])  # what lies above this one is closed to others
         (d / "open").chmod(0o755)
         try:
             self.let_user_1_write(d / "open")
@@ -776,6 +783,8 @@ class Files(unittest.TestCase):
             return  # a filesystem without access lists
         for link, *paths in links:
             self.assertEqual(asked(link, *paths, links=(d / "open",)), [False] * 2 * len(paths), link)
+        (d / "open").chmod(0o1775)  # an access list that lets one other write opens a directory as well
+        self.assertEqual(asked("open/theirs", "open/theirs/file", "open/file")[::2], [False, True])
 
     def test_a_link_of_the_kernels_lies_on_a_mounted_proc(self):
         """Without one, `/proc` is a directory of the disk, and every link on that disk was opened by name, the ones behind it unasked."""

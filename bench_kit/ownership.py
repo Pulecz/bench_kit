@@ -73,8 +73,9 @@ def _on_proc(st):
 def _stranger(st, at):
     """Is the directory `at`, or a link in it, of neither this user nor root? In a container NOBODY is everybody from outside, root and
     another user alike. That nobody but the owner can write to a directory says nothing there, since the owner may be the stranger. So a
-    link of NOBODY counts as root's only in the system's own places, and so does a directory that others can write to (D-180). Under a
-    place that is open to all anybody can have made a directory and closed it since, so there it is a stranger's in any case (D-181)."""
+    link of NOBODY counts as root's only in the system's own places, and so does a directory that others can write to (D-180). Below a
+    directory that others can write to, whichever it is, anybody can have made one and closed it since, so there it is a stranger's in
+    any case (D-181, D-184)."""
     if st.st_uid in (0, os.getuid()):
         return False
     if st.st_uid != NOBODY or _all_known():
@@ -82,7 +83,7 @@ def _stranger(st, at):
     if stat.S_ISLNK(st.st_mode):
         holder = os.stat(at)
         return not (_on_proc(holder) or _one_of(holder, LINKS)) or _open(at, holder)
-    return not _one_of(st, SHARED) and (_open(at, st) or any(_one_of(os.stat(p), SHARED) for p in at.parents))
+    return not _one_of(st, SHARED) and (_open(at, st) or any(_open(p, os.stat(p)) for p in at.parents))
 
 
 def mine(path, closed=False):

@@ -3,6 +3,11 @@
 In 0.x a new minor version may rename, remove or change a default; a patch only adds or fixes (D-014). The versions before
 the first public one are in the owner's lab repo.
 
+## 0.4.19 - 2027-01-01
+Fixed:
+- ownership: in a container a directory of user 65534 is refused on the way to a scratch or a log when any directory above it is
+  open to others, not only below `/tmp`, `/var/tmp` and `/dev/shm` (D-184). The refusal names it; give another path.
+
 ## 0.4.18 - 2026-12-30
 The first version published. Twenty of 21 claims proven (`TRUST.md`). Since 0.3.1, the copy this one was built on:
 
