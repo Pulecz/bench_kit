@@ -3,6 +3,17 @@
 In 0.x a new minor version may rename, remove or change a default; a patch only adds or fixes (D-014). The versions before
 the first public one are in the owner's lab repo.
 
+## 0.4.20 - 2027-01-01
+Added:
+- queue: `quiet_services = ["NAME.service", ...]` under `[queue]`: stopped while the queue runs, started again at its end
+  (D-187).
+- rig: `BENCH_KIT_OURS=<pid>` for a program that runs several rigs side by side: they do not refuse each other (D-186).
+- rig: `check_contender(..., start=60.0)`, how long a program may take to start (D-185).
+
+Fixed:
+- rig: on a busy machine a program that had not started yet was refused with "shares the box's network" after two seconds
+  (D-185).
+
 ## 0.4.19 - 2027-01-01
 Fixed:
 - ownership: in a container a directory of user 65534 is refused on the way to a scratch or a log when any directory above it is

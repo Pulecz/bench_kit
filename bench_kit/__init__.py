@@ -29,7 +29,7 @@ or changed a default; read CHANGELOG, then raise the pin. `API` lists what a con
 import os
 from pathlib import Path
 
-__version__ = "0.4.19"  # equal to VERSION, checked by a test (0.2.13 shipped "0.2.12": found by a consumer)
+__version__ = "0.4.20"  # equal to VERSION, checked by a test (0.2.13 shipped "0.2.12": found by a consumer)
 HOME = Path(__file__).resolve().parent.parent
 
 
@@ -37,7 +37,7 @@ HOME = Path(__file__).resolve().parent.parent
 # default, bumps the minor in 0.x; an addition bumps the patch.
 API = {
     "rig": ("Rig", "check_pinned", "bench_cpus", "ccds", "core_kinds", "parse_cpus", "format_cpus", "owner_canaries", "canaries_dead",
-            "NO_NET", "TOKEN", "REAL_HOME"),
+            "NO_NET", "TOKEN", "REAL_HOME", "OURS"),
     "vklayers": ("off", "layers", "dirs", "KEEP"),
     "profiles": ("load", "Profile"),
     "preflight": ("run", "passed", "report", "Check", "busy_cores", "uptime_swap", "uptime_check"),

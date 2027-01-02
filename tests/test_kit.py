@@ -2203,6 +2203,92 @@ class Queue(unittest.TestCase):
                                     for k, v in s.items()) for s in steps))
         return d / "q.toml"
 
+    def services(self, d, *running, stuck="", dead=""):
+        """A stand-in systemctl first on PATH, its services as files in `d`/on: `stuck` ignores a stop, `dead` a start."""
+        (d / "on").mkdir()
+        for s in running:
+            (d / "on" / s).touch()
+        fd = os.open(d / "systemctl", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(f"""#!/bin/sh
+[ "$1" = --no-ask-password ] && shift || exit 9
+v=$1; shift; echo "$v $*" >> "{d}/calls"
+case $v in
+  is-active) for u; do [ -e "{d}/on/$u" ] && echo active || echo inactive; done; exit 3 ;;
+  stop) for u; do [ "$u" = "{stuck}" ] || rm -f "{d}/on/$u"; done; [ -z "{stuck}" ] || {{ echo "Access denied" >&2; exit 4; }} ;;
+  start) for u; do [ "$u" = "{dead}" ] || : > "{d}/on/$u"; done; [ -z "{dead}" ] || {{ echo "it broke" >&2; exit 1; }} ;;
+esac
+""")
+        p = mock.patch.dict(os.environ, {"PATH": f"{d}:{os.environ['PATH']}"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def quiet(self, d, steps):
+        q = self.write(d, steps)
+        q.write_text(q.read_text().replace("[[step]]", 'quiet_services = ["gate.socket", "model.service", "off.service"]\n[[step]]', 1))
+        return q
+
+    def on(self, d):
+        return sorted(p.name for p in (d / "on").iterdir())
+
+    def test_services_are_quiet_while_it_runs(self):
+        # T-196: what ran is stopped before the first step and started again after the last, whatever the steps did; what was off stays off
+        from bench_kit import queue
+        d = tmpdir()
+        self.addCleanup(shutil.rmtree, d)
+        self.services(d, "gate.socket", "model.service", "other.service")
+        q = self.quiet(d, [{"name": "looks", "dir": ".", "argv": ["sh", "-c", "ls on > seen; exit 3"]}])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(queue.main([str(q), "--dry-run"]), 0)
+        self.assertIn("stopped while it runs, when they run: gate.socket, model.service, off.service", out.getvalue())
+        self.assertFalse((d / "calls").exists())  # a dry run asks nothing
+        self.assertEqual(queue.main([str(q)]), 1)
+        self.assertEqual(((d / "seen").read_text(), self.on(d)), ("other.service\n", ["gate.socket", "model.service", "other.service"]))
+        self.assertIn("stop gate.socket model.service\n", (d / "calls").read_text())  # in one call: a socket starts its service again
+        self.assertEqual(json.loads((d / "log" / "summary.json").read_text())["quiet_services"],
+                         {"asked": ["gate.socket", "model.service", "off.service"], "stopped": ["gate.socket", "model.service"], "not_back": []})
+        self.assertIn("running again: gate.socket, model.service", (d / "log" / "series.log").read_text())
+
+    def test_services_come_back_after_a_stop(self):
+        from bench_kit import queue
+        d = tmpdir()
+        self.addCleanup(shutil.rmtree, d)
+        self.services(d, "gate.socket", "model.service")
+        q = self.quiet(d, [{"name": "long", "dir": ".", "argv": ["sh", "-c", f"ls on > seen; kill -TERM {os.getpid()}; sleep 60"]},
+                           {"name": "next", "dir": ".", "argv": ["sh", "-c", ": > ran"]}])
+        self.assertEqual(queue.main([str(q)]), 1)
+        self.assertEqual(((d / "seen").read_text(), (d / "ran").exists(), self.on(d)), ("", False, ["gate.socket", "model.service"]))
+
+    def test_a_service_that_will_not_stop_stops_the_queue(self):
+        from bench_kit import queue
+        d = tmpdir()
+        self.addCleanup(shutil.rmtree, d)
+        self.services(d, "gate.socket", "model.service", stuck="model.service")
+        q = self.quiet(d, [{"name": "a", "dir": ".", "argv": ["sh", "-c", ": > ran"]}, {"name": "b", "dir": ".", "argv": ["sh", "-c", ": > ran"], "always": True}])
+        self.assertEqual(queue.main([str(q)]), 1)
+        self.assertEqual(((d / "ran").exists(), self.on(d)), (False, ["gate.socket", "model.service"]))  # and the other one runs again
+        self.assertEqual([r["note"] for r in json.loads((d / "log" / "summary.json").read_text())["steps"]], ["not started: model.service did not stop"] * 2)
+        self.assertIn("still running: model.service (Access denied)", (d / "log" / "series.log").read_text())
+
+    def test_a_service_that_does_not_come_back_is_said(self):
+        from bench_kit import queue
+        d = tmpdir()
+        self.addCleanup(shutil.rmtree, d)
+        self.services(d, "gate.socket", "model.service", dead="model.service")
+        self.assertEqual(queue.main([str(self.quiet(d, [{"name": "a", "dir": ".", "argv": ["true"]}]))]), 1)
+        self.assertEqual(self.on(d), ["gate.socket"])
+        self.assertIn("NOT RUNNING: model.service (it broke): start it by hand", (d / "log" / "series.log").read_text())
+        self.assertEqual(json.loads((d / "log" / "summary.json").read_text())["quiet_services"]["not_back"], ["model.service"])
+
+    def test_quiet_services_are_unit_names(self):
+        from bench_kit import queue
+        d = tmpdir()
+        self.addCleanup(shutil.rmtree, d)
+        for bad in ('"a.service"', "[1]", '["ollama"]', '["--all.service"]', '["a b.service"]', '["a.service\\n"]', '["/a.service"]'):
+            (d / "q.toml").write_text(f'[queue]\nname = "q"\nlog = "log"\nquiet_services = {bad}\n[[step]]\nname = "s"\ndir = "."\nargv = ["true"]\n')
+            with self.subTest(bad), self.assertRaisesRegex(ValueError, "want a list of systemd units"):
+                queue.load(d / "q.toml")
+
     def test_steps_in_series_after_a_failure(self):
         from bench_kit import queue
         d = tmpdir()
@@ -2993,6 +3079,97 @@ finally:
         self.assertEqual(a.down(quiet=True), 0)
 
 
+class Beside(unittest.TestCase):
+    """T-214 (blik's handoff of 2026-12-31): a program that runs its suites side by side, each with a rig of its own, had one refused for
+    the others' load. The rigs started below BENCH_KIT_OURS are not someone else's."""
+    BURN = "import os, sys\nos.sched_setaffinity(0, eval(sys.argv[1]))\nprint(os.getpid(), flush=True)\nwhile True: pass"
+    SUITE = """import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from bench_kit import rig
+r = rig.Rig(sys.argv[2], sys.argv[3], force=True)
+try:
+    r.up(dbus=True, audio=False, gui=False)
+    out = open(sys.argv[4], "w")
+    subprocess.run(["setsid", "-f", sys.executable, "-I", "-c", sys.argv[5], sys.argv[6]], env=r.env_for("x"), stdout=out, check=True)
+    print("up", flush=True)
+    sys.stdin.read()
+finally:
+    r.down()
+"""
+
+    def setUp(self):
+        self.d = tmpdir()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.own = rig.Rig("kittest-beside", self.d / "own", force=True)
+        self.addCleanup(lambda: self.own.down(quiet=True))
+        cpus = sorted(self.own.contender_cpus() or os.sched_getaffinity(0))
+        self.at = [repr({c}) for c in cpus[:4]]
+
+    def number(self, path):
+        self.assertTrue(rig.wait_for(lambda: path.exists() and path.read_text().strip(), 10))
+        return int(path.read_text())
+
+    def suite(self, name, k):
+        """A test suite beside this one: its rig, and a program in it that left its tree and keeps one CPU busy. -> that program's pid."""
+        p = subprocess.Popen([sys.executable, "-I", "-c", self.SUITE, str(REPO), name, str(self.d / name), str(self.d / f"{name}.pid"), self.BURN,
+                              self.at[k]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: (p.stdin.close(), p.wait(20), p.stdout.close()))
+        while (line := p.stdout.readline()) and line != "up\n":
+            pass
+        self.assertEqual(line, "up\n")
+        return self.number(self.d / f"{name}.pid")
+
+    def test_the_callers_rigs_are_told_from_a_stranger(self):
+        if len(self.at) < 4:
+            self.skipTest("fewer than four CPUs")
+        mine = [self.suite("kittest-beside-1", 0), self.suite("kittest-beside-2", 1)]
+        with open(self.d / "stranger.pid", "w") as out:  # started by nobody: no rig, no parent here
+            subprocess.run(["setsid", "-f", sys.executable, "-I", "-c", self.BURN, self.at[2]], stdout=out, check=True)
+        stranger = self.number(self.d / "stranger.pid")
+        self.addCleanup(lambda: rig.kill_pids([stranger]))
+        found = rig.rigs_below(os.getpid())
+        self.assertTrue(set(mine) < set(found), (mine, found))
+        self.assertGreaterEqual(len(found), 5)  # this process, and for each rig its bus and its program
+        self.assertNotIn(stranger, found)
+        self.assertEqual(set(found) & set(rig.rigs_below(stranger)), set())
+        load = {}
+        for ours in ("", str(os.getpid())):
+            with mock.patch.dict(os.environ, {rig.OURS: ours}):
+                self.own.up(dbus=False)
+                self.own.down(quiet=True)
+                load[bool(ours)] = self.own.load["before"]
+        self.assertNotIn("ours_own_l3", load[False])
+        said = loadcheck_text(load[True])
+        self.assertGreater(load[True]["ours_own_l3"], 0.5, said)  # two CPUs, on a box that may be busy with other things
+        self.assertGreater(load[True]["foreign_own_l3"], 0.3, said)  # the stranger's
+        self.assertIn("the caller's own other rigs: ", said)
+
+    def test_someone_elses_rig_is_not_ours(self):
+        burner = self.suite("kittest-beside-3", 3)
+        above = subprocess.Popen(["sleep", "20"])  # the rig was started by this process, and not by anything below that one
+        self.addCleanup(lambda: (above.kill(), above.wait()))
+        self.assertEqual(rig.rigs_below(above.pid), [above.pid])
+        self.assertIn(burner, rig.rigs_below(os.getpid()))
+
+    def test_a_process_that_is_not_above_is_refused(self):
+        other = subprocess.Popen(["sleep", "20"])
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        for bad in (str(other.pid), "1", "0", "-1", "x", "\u0661", f"{os.getpid()} "):
+            with self.subTest(bad), mock.patch.dict(os.environ, {rig.OURS: bad}):
+                with self.assertRaisesRegex(SystemExit, "is no process that started this one"):
+                    self.own.up(dbus=False)
+                self.assertIsNone(self.own._beside(strict=False))  # a `down` goes on without it
+        with mock.patch.dict(os.environ, {rig.OURS: str(os.getppid())}), mock.patch.object(rig, "comm", lambda pid: "systemd"):
+            with self.assertRaises(SystemExit):  # the session's own: below it runs everything
+                self.own.up(dbus=False)
+        self.assertFalse(self.own.rt.exists())
+
+
+def loadcheck_text(chk):
+    from bench_kit import loadcheck
+    return loadcheck.text(chk)
+
+
 class Isolation(unittest.TestCase):
     """C-20 (T-046): the rig reads its claims back from every contender; a claim that does not hold stops the child."""
 
@@ -3062,6 +3239,81 @@ class Isolation(unittest.TestCase):
             self.refused("shares the box's network")
         self.spawn(no_net=False)  # asked for: recorded, not refused
         self.assertEqual(self.r.isolation["network"], {"the box's, as asked": 1})
+
+    def test_a_program_that_has_not_started_is_waited_for(self):
+        """T-213 (ds's handoff of 2026-12-31): on a busy box NO_NET took longer than the two seconds, and the error said that the
+        program shares the box's network. Held back here until the check has looked 200 times, past its own wait."""
+        self.need_no_net()
+        gate, looks, real = self.d / "gate", [], getattr(rig, "_to_come", None)
+        os.mkfifo(gate)
+
+        def look(pid):
+            looks.append(pid)
+            if len(looks) == 200:
+                gate.write_text("go\n")
+            return real(pid)
+        held = ["sh", "-c", 'read go < "$0"; exec "$@"', str(gate), *rig.NO_NET]
+        with mock.patch.object(rig, "NO_NET", held), mock.patch.object(rig.Rig.check_contender, "__defaults__", (True, True, 0.05)):
+            with mock.patch.object(rig, "_to_come", look, create=True):
+                self.spawn()
+            self.assertEqual((len(looks) >= 200, self.r.isolation["network"]), (True, {"loopback only": 1}))
+            with mock.patch.dict(rig.Rig.check_contender.__kwdefaults__, start=0.05):  # one that never comes that far is named as that
+                self.refused("has not started its program after 0.05 s: it is still at `sh`")
+        self.assertEqual(self.r.isolation["network"], {"loopback only": 1})
+
+    def test_a_start_is_never_taken_for_a_running_program(self):
+        """`Popen` without a `preexec_fn`, as ds starts its programs, returns while the command line is still empty: 8 of 200 starts were
+        taken for a program that runs in the caller's network."""
+        self.need_no_net()
+        mine = os.readlink("/proc/self/ns/net")
+        for _ in range(100):
+            p = subprocess.Popen([*rig.NO_NET, "true"])
+            try:
+                while rig._to_come(p.pid):
+                    pass
+                with contextlib.suppress(OSError):  # it has ended
+                    self.assertNotEqual(os.readlink(f"/proc/{p.pid}/ns/net"), mine)
+            finally:
+                p.wait()
+        p = subprocess.Popen(["sleep", "20"])
+        try:
+            self.r.check_contender(p.pid, no_net=False, private_home=False, cpus=os.sched_getaffinity(0))
+            read = rig.Path.read_bytes
+            with mock.patch.object(rig.Path, "read_bytes", lambda path: b"" if path.name == "cmdline" else read(path)):
+                self.assertEqual(rig._to_come(p.pid), "at the start of its first program")
+        finally:
+            p.kill()
+            p.wait()
+
+    def test_a_fork_is_judged_when_its_program_runs(self):
+        # a project's own fork (a pty's child): until it starts something it shows the caller's network, HOME and CPUs
+        r, w = os.pipe()
+        pid = os.fork()
+        if not pid:
+            try:
+                os.close(w)
+                if os.read(r, 1) == b"x":
+                    os.execvpe("sleep", ["sleep", "20"], {"PATH": os.environ["PATH"]})
+            finally:
+                os._exit(3)
+        os.close(r)
+        try:
+            self.assertIn("forked", rig._to_come(pid))
+            with self.assertRaisesRegex(RuntimeError, f"pid {pid} has not started its program after 0.05 s: it is still forked"):
+                self.r.check_contender(pid, no_net=False, private_home=False, cpus=os.sched_getaffinity(0), start=0.05)
+            os.write(w, b"x")
+            self.r.check_contender(pid, no_net=False, private_home=False, cpus=os.sched_getaffinity(0))
+            self.assertIsNone(rig._to_come(pid))
+        finally:
+            os.close(w)
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+        pid = os.fork()
+        if not pid:
+            os._exit(3)
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        self.assertIsNone(rig._to_come(pid), "one that ended without a program is not waited for")
+        os.waitpid(pid, 0)
 
     def test_a_route_out_is_refused(self):
         self.need_no_net()

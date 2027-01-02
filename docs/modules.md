@@ -16,6 +16,6 @@ Each module's docstring is its manual (`python -c "import bench_kit.rig; help(be
 | `probes.sinktap` | the first sound a program plays (a small Rust program, `make sinktap`) |
 | `compare`, `report`, `parity` | two sets of runs judged, one set as a table, headless against a real display |
 | `manifest`, `results`, `clean` | the record beside each result: machine, kernel, versions, the compilers of the tested program; home paths and names taken out |
-| `chunks`, `queue`, `marker` | long runs in pieces, several in a row, inside a time window if you set one, and a mark so two do not overlap |
+| `chunks`, `queue`, `marker` | long runs in pieces, several in a row, inside a time window if you set one, with services stopped meanwhile if you name them, and a mark so two do not overlap |
 | `browserbench` | page times in Chromium and Firefox |
 | `known` | the kit's instruments against work of known size, on your machine |

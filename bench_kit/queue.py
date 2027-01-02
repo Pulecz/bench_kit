@@ -16,6 +16,10 @@ The file:
                                        # later) and no more start. The next such time after the queue's start, soft_at
                                        # the last one before stop_at; `always` steps are outside the window
   serves = ["webapp:B-9"]               # optional: the asks this night serves, each `<repo>:B-n` (D-086)
+  quiet_services = ["model-server.socket", "model-server.service"]   # optional (D-187): system services that would disturb
+                                       # the steps. Those that run are stopped before the first step and started again after
+                                       # the last one, also when a step failed or the queue was stopped; when one cannot be
+                                       # stopped no step starts. It needs a user who may do that without a password
   redact = { "/mnt/private" = "corpus:real" }   # optional: paths no stored file may name, with the label they read as.
                                        # HOME always reads `~`, and no stored log keeps a terminal escape (C-19): each
                                        # <step>.log is cleaned when its step ends
@@ -65,7 +69,9 @@ SAMPLE_S = 5.0
 QUEUE_KEYS, QUIET_KEYS = {"name", "log"}, {"cores", "wait_min"}
 STEP_KEYS = {"name", "dir", "argv", "quiet", "outputs", "always", "requires", "minutes"}  # requires: `fleet preflight` (T-083)
 QUIET_OPTIONAL = {"load1"}  # T-094
-QUEUE_OPTIONAL = {"alongside", "serves", "redact", "soft_at", "stop_at"}
+QUEUE_OPTIONAL = {"alongside", "serves", "redact", "soft_at", "stop_at", "quiet_services"}
+SERVICE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@_.:-]{0,200}\.(service|socket|timer)\Z")  # a whole unit name, and never an option
+SERVICE_S = 120  # systemctl waits for a service to stop or start; a service's own limit is 90 s where it sets none
 HHMM = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]\Z")
 WINDOW_MAX_H = 18  # a limit further ahead than any night is one that has just passed: refused, never taken as tomorrow's
 STOP_STEP_S = 60  # a step stopped at `stop_at` gets this long after SIGTERM before SIGKILL (D-037)
@@ -99,6 +105,10 @@ def load(path):
     redact = q.get("redact", {})
     if not isinstance(redact, dict) or not all(isinstance(v, str) and v and k.startswith("/") for k, v in redact.items()):
         raise ValueError("queue: [queue] redact must map absolute paths to labels, { \"/mnt/private\" = \"corpus:real\" }")
+    services = q.get("quiet_services", [])
+    if not isinstance(services, list) or not all(isinstance(v, str) and SERVICE.match(v) for v in services):
+        raise ValueError(f"queue: [queue] quiet_services = {services!r}: want a list of systemd units, each with its ending "
+                         "(.service, .socket, .timer)")
     for k in ("soft_at", "stop_at"):
         if k in q and not (isinstance(q[k], str) and HHMM.match(q[k])):
             raise ValueError(f"queue: [queue] {k} = {q[k]!r}: want a time of day, \"HH:MM\"")
@@ -149,7 +159,7 @@ def load(path):
         raise ValueError("queue: no [[step]]")
     return {"name": _name(q["name"], "queue name"), "log": Path(os.path.abspath(os.path.expanduser(q["log"]))), "file": str(path),
             "alongside": q.get("alongside", []), "serves": serves, "redact": redact, "steps": steps,
-            "soft_at": q.get("soft_at"), "stop_at": q.get("stop_at")}
+            "soft_at": q.get("soft_at"), "stop_at": q.get("stop_at"), "quiet_services": list(dict.fromkeys(services))}
 
 
 def window(q, now=None):
@@ -230,6 +240,8 @@ def problems(q):
     out = []
     if q["alongside"] and not shutil.which(q["alongside"][0]):
         out.append(f"alongside: {q['alongside'][0]!r} not found")
+    if q["quiet_services"] and not shutil.which("systemctl"):
+        out.append("quiet_services: 'systemctl' not found")
     for s in q["steps"]:
         if not s["dir"].is_dir():
             out.append(f"{s['name']}: no dir {s['dir']}")
@@ -277,6 +289,54 @@ def _read(path, default="?"):
         return procfs.text(path).strip()
     except OSError:
         return default
+
+
+def _systemctl(*args):
+    """(exit code, its output, its last error line). It asks for no password: nobody is there to type one."""
+    try:
+        r = subprocess.run(["systemctl", "--no-ask-password", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           errors="replace", timeout=SERVICE_S)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return -1, "", str(e)
+    return r.returncode, r.stdout, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
+
+
+def active(services):
+    """Those of `services` that run, or are on their way up or down. An answer that is not one word for each counts as all of them."""
+    if not services:
+        return []
+    said = _systemctl("is-active", *services)[1].split()
+    if len(said) != len(services):
+        return list(services)
+    return [s for s, word in zip(services, said) if word not in ("inactive", "failed", "unknown")]
+
+
+def _hush(services, line):
+    """Stop those of the queue's `quiet_services` that run, in one call, so that a socket does not bring its service back. -> (the
+    stopped ones, why no step may start or None)."""
+    run = active(services)
+    if not run:
+        return [], None
+    _rc, _out, err = _systemctl("stop", *run)
+    left = active(services)
+    line(f"quiet services: stopped {', '.join(s for s in run if s not in left) or 'none'}"
+         + (f"; still running: {', '.join(left)} ({err})" if left else ""))
+    return run, f"{', '.join(left)} did not stop" if left else None
+
+
+def _wake(stopped, line):
+    """Start again what `_hush` stopped; asked twice, since the stop of a whole unit ends this queue's own systemctl too. -> those that
+    did not come back."""
+    err = ""
+    for _ in range(2):
+        gone = [s for s in stopped if s not in active(stopped)]
+        if not gone:
+            break
+        err = _systemctl("start", *gone)[2]
+    gone = [s for s in stopped if s not in active(stopped)]
+    line(f"quiet services: running again: {', '.join(s for s in stopped if s not in gone) or 'none'}"
+         + (f"; NOT RUNNING: {', '.join(gone)} ({err}): start it by hand" if gone else ""))
+    return gone
 
 
 def _alongside(q, s, logd):
@@ -360,13 +420,20 @@ def run(q):
     summary = {"queue": q["name"], "file": q["file"], "serves": q["serves"], "started": stamp(), "steps": []}
     if soft or stop:
         summary["window"] = {"soft_at": q["soft_at"], "stop_at": q["stop_at"], "text": window_text(q, soft, stop)}
+    stopped, kept, gone = [], None, []
     try:
         with marker.hold("timed", f"queue-{q['name']}", f"queue {q['name']} ({len(q['steps'])} steps)"):
+            if q["quiet_services"]:
+                stopped, kept = _hush(q["quiet_services"], line)
             for s in q["steps"]:
                 rec = {"name": s["name"], "dir": str(s["dir"]), "program": marker.program(s["argv"], s["dir"]), "start": None, "end": None, "rc": None,
                        "waited_s": 0, "note": "", "outputs": [], "foreign": {}, "gpu": {}, "thermal": {}, "mem": {},
                        "always": s["always"], "minutes": s["minutes"]}
                 summary["steps"].append(rec)
+                if kept:  # an `always` step too: it clears away what the others did
+                    rec["note"] = f"not started: {kept}"
+                    line(f"skip {s['name']}: {rec['note']}")
+                    continue
                 if state["sig"] and not s["always"]:
                     rec["note"] = "not started: the queue was stopped"
                     continue
@@ -444,6 +511,10 @@ def run(q):
                      + (f"; {gpuload.text(rec['gpu'])} ({gm.describe()})" if gm and rec["gpu"] else "")
                      + f"; {thermal.text(rec['thermal'])}; {manifest.mem_text(rec['mem']['start'], rec['mem']['end'])}")
     finally:
+        if stopped:
+            gone = _wake(stopped, line)
+        if q["quiet_services"]:
+            summary["quiet_services"] = {"asked": q["quiet_services"], "stopped": stopped, "not_back": gone}
         for sig, h in old.items():
             signal.signal(sig, h)
         summary["ended"] = stamp()
@@ -453,7 +524,7 @@ def run(q):
         ownership.write_new(logd / "summary.json", json.dumps(clean.doc(summary, pp), indent=1) + "\n", opener=ownership.closed)
         line("series end")
     rcs = [r["rc"] for r in summary["steps"]]
-    return 0 if all(rc == 0 for rc in rcs) else 1
+    return 0 if all(rc == 0 for rc in rcs) and not gone else 1
 
 
 @clean.program
@@ -475,6 +546,8 @@ def main(argv=None):
         clean.tell(f"{s['name']}: (cd {shlex.quote(str(s['dir']))} && {shlex.join(s['argv'])}){quiet}" + ("  [always]" if s["always"] else ""))
     if q["alongside"]:
         clean.tell(f"alongside every step: {shlex.join(q['alongside'])}")
+    if q["quiet_services"]:
+        clean.tell(f"stopped while it runs, when they run: {', '.join(q['quiet_services'])}")
     if q["serves"]:
         clean.tell(f"serves: {', '.join(q['serves'])}")
     try:

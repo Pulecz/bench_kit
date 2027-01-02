@@ -13,6 +13,9 @@ or BENCH_KIT_FORCE=1); `Rig.down()` runs it again, record only. Both records go 
 outlives the rig, and to `rig.load`; `manifest.capture(phase, rig=rig)` copies them into a manifest.
 - Process names only (comm), never arguments, as `manifest._top_processes`; `processes=False` records none.
 - A window of 1 s: a foreign load that idles that second is not seen. A sustained one (a game, a build) is.
+- A caller that runs several rigs side by side (a project's test suites) says so with BENCH_KIT_OURS (`rig.OURS`, D-186): what its
+  other rigs use is left out of the judged number and stands beside it as `ours_own_l3`. The in-run monitor still counts them
+  as foreign: a measurement beside them is disturbed, whoever started them.
 Memory (D-109; unda's handoff 2026-11-19, its POSTMORTEM: swap full and the display GPU out of VRAM while a GUI
 calibrate ran, another program of the user aborted). `headroom()` reads MemAvailable and swap, and the free VRAM of a render node
 (amdgpu's `mem_info_vram_*`; a GPU without them, Intel's, is recorded as not counted). `Rig.up()` refuses below
@@ -68,29 +71,45 @@ def top_foreign(a, b, ours, secs, n=TOP):
     return [f"{comm} {pct:.1f}%" for pct, comm in rows[:n]]
 
 
-def check(cpus=None, roots=(), seconds=1.0, processes=True, top=TOP):
+def check(cpus=None, roots=(), seconds=1.0, processes=True, top=TOP, beside=None):
     """One reading over `seconds`: {"time", "load" (1, 5, 15 min), "own_l3" (the cpus), "foreign_own_l3",
     "foreign_other_l3" (None on a one-domain box), "top_foreign" (names, or "not recorded"), "bar"}. `cpus`: the
-    contenders' cpus (None: every cpu)."""
+    contenders' cpus (None: every cpu). `beside`: a function that gives the pids of the caller's own other programs, asked at both
+    ends of the second; they are not foreign then, and {"ours_own_l3"} says how many cores they and their children had busy."""
     from .probes import disturb
     from .rig import format_cpus
     want = set(cpus) if cpus else set(range(os.cpu_count() or 1))
     mon = disturb.Monitor(roots=roots, cpus=want, every=seconds)
+    near = disturb.Monitor(roots=roots, cpus=want, every=seconds) if beside else None  # with the caller's other programs as ours
+
+    def look():
+        if near:
+            near.roots = [*roots, *beside()]
     pa = _ticks() if processes else {}
+    look()
     mon.start()
     try:
-        a = mon.mark()
+        if near:
+            near.start()
+        a, na = mon.mark(), near and near.mark()
         t0 = time.monotonic()
         time.sleep(seconds)
-        b = mon.mark()
+        look()
+        b, nb = mon.mark(), near and near.mark()
         secs = time.monotonic() - t0
-        vals = mon.window(a, b)
+        vals = every = mon.window(a, b)
+        if near:
+            vals = near.window(na, nb)
     finally:
         mon.stop()
+        if near:
+            near.stop()
     pb = _ticks() if processes else {}
-    ours = disturb.tree(list(roots) + [os.getpid()])
+    ours = disturb.tree([*(near or mon).roots, os.getpid()])
     own = set().union(*(mon.doms[i] for i in mon.own_doms))
+    own_l3 = [v.get("foreign_own_l3_mean") or 0 for v in (every, vals)]
     return {
+        **({"ours_own_l3": round(max(own_l3[0] - own_l3[1], 0), 3)} if near else {}),
         "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "load": procfs.text("/proc/loadavg").split()[:3],
         "own_l3": format_cpus(own),
@@ -105,7 +124,8 @@ def text(chk):
     other = "" if chk.get("foreign_other_l3") is None else f", {chk['foreign_other_l3']} on the other"
     top = chk["top_foreign"] if isinstance(chk["top_foreign"], str) else (", ".join(chk["top_foreign"]) or "none")
     return (f"load {' '.join(chk['load'])}; foreign busy cores {chk['foreign_own_l3']} on the contenders' L3 "
-            f"(cpus {chk['own_l3']}){other}; top foreign: {top}")
+            f"(cpus {chk['own_l3']}){other}; top foreign: {top}"
+            + (f"; not counted, the caller's own other rigs: {chk['ours_own_l3']}" if "ours_own_l3" in chk else ""))
 
 
 def refuse_above(chk, force=False):

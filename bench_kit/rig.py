@@ -34,7 +34,8 @@
 - **The load check** (`loadcheck`, D-093): `up` reads the box for a second before it starts anything
   and refuses (`loadcheck.Busy`) when someone else's work keeps more than 1.5 cores busy on the
   contenders' L3 domain, naming the busiest processes; `Rig(..., force=True)` or BENCH_KIT_FORCE=1
-  runs anyway. `down` reads it again. Both go to `rig.load` and `<scratch>/load.json`.
+  runs anyway. `down` reads it again. Both go to `rig.load` and `<scratch>/load.json`. A program that runs several rigs
+  side by side puts its own process id into BENCH_KIT_OURS: the rigs started below it are not someone else's (D-186).
 """
 
 import base64
@@ -97,6 +98,8 @@ SIGNATURE = re.compile(r"(?<![A-Z])SIG(NATURE)?(?![A-Z])|SESS(ION)?_?ID", re.I)
 SECRET_ADDRESS = re.compile(r"PROXY|URL|URI|CONN|ADDR|HOST|SERVER|DATABASE", re.I)
 TOKEN = "BENCH_KIT_RT"
 STARTER = "bench-kit-rig.json"  # in the runtime dir: who started the rig, for a second run under the same name
+SWAY_CONF = "sway-bench.conf"  # in the scratch: what the rig's sway was started with, and is known by
+OURS = "BENCH_KIT_OURS"  # the id of a process above this one: every rig started below it is the caller's own (D-186)
 HOMES = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 
 
@@ -199,6 +202,31 @@ def check_pinned(pid, want, wait=0.0):
         if time.monotonic() >= end:
             raise RuntimeError(f"pid {pid} runs on CPUs {format_cpus(got)}, the rig wants {format_cpus(want)}")
         time.sleep(0.01)
+
+
+FORKED = 0x40  # PF_FORKNOEXEC in a process's flags: forked, and no program started in it since (linux/sched.h)
+
+
+def _to_come(pid):
+    """Why process `pid` does not run its program yet, in words, or None when it does (or has ended): it is a fork that has started
+    nothing, its first program is being started (its command line is empty then, and `Popen` returns as early as that), or that is
+    NO_NET's and the network is still ours. What it shows of its network, HOME and CPUs until then is the caller's own and says
+    nothing about the program (ds's handoff of 2026-12-31: that took over 2 s once)."""
+    st = marker._stat(pid)
+    if not st or st[0] in "ZX":
+        return None
+    if int(st[6]) & FORKED:
+        return "forked, with no program started in it"
+    try:
+        line = Path(f"/proc/{pid}/cmdline").read_bytes()
+        if not line:
+            return "at the start of its first program"
+        if line.split(b"\0")[:5] != [os.fsencode(a) for a in NO_NET[:5]]:
+            return None
+        here = os.readlink(f"/proc/{pid}/ns/net") == os.readlink("/proc/self/ns/net")  # asked last: it may have moved on since
+    except OSError:
+        return None
+    return f"at `{NO_NET[0]}`, which has not made its network yet" if here else None
 
 
 def _off_loopback(pid):
@@ -373,6 +401,63 @@ def owner_canaries(comms=("foot", "claude")):
     return out
 
 
+def started(rt):
+    """What the rig that is up in the runtime directory `rt` says of itself: its scratch, the process that started it, since when. {} when
+    nothing is up, a kit before 0.4.10 started it, or the directory is not this user's own: whoever made it wrote the record."""
+    f = rt / STARTER
+    if not ownership.mine(rt, closed=True) or not f.is_file():
+        return {}
+    try:
+        doc = clean.parsed(f.read_text())
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def carriers(rt):
+    """Every process of our uid whose environment names the runtime directory `rt`, but this one. sway (unreadable environ) is not
+    in here; see `sways`."""
+    needle = f"{TOKEN}={rt}".encode()
+    pids = []
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit() or int(p.name) == os.getpid() or gone(int(p.name)):
+            continue
+        try:
+            if p.stat().st_uid == os.getuid() and needle in procfs.environ(p):
+                pids.append(int(p.name))
+        except OSError:
+            pass
+    return pids
+
+
+def sways(conf):
+    """Every process of ours named `sway` whose command line names the config file `conf`."""
+    out = set()
+    conf = str(conf).encode()
+    for p in Path("/proc").iterdir():
+        try:
+            if (p.name.isdigit() and p.stat().st_uid == os.getuid() and comm(int(p.name)) == "sway"
+                    and conf in (p / "cmdline").read_bytes().split(b"\0")):
+                out.add(int(p.name))
+        except OSError:
+            pass
+    return sorted(out)
+
+
+def rigs_below(root):
+    """The processes of every rig that `root` or a process below it started, and that still lives: its daemons, its sway and what runs
+    in it. A daemon leaves the tree of whoever started it, so the tree alone does not hold them. And `root` itself, whose tree they
+    belong to."""
+    from .probes import disturb
+    below, pids = disturb.tree([root]), [root]
+    for rt in Path("/tmp").glob(f"bench-kit-*-{os.getuid()}"):
+        doc = started(rt)
+        pid = doc.get("pid")
+        if isinstance(pid, int) and pid in below and marker.start_time(pid) == doc.get("start_time"):
+            pids += carriers(rt) + sways(Path(str(doc.get("scratch"))) / SWAY_CONF)
+    return pids
+
+
 def canaries_dead(recorded):
     return sorted(f"{c} {p}" for p, c in recorded.items() if comm(p) != c)
 
@@ -390,7 +475,7 @@ class Rig:
         self._scratch_given = Path(os.getcwd(), scratch)  # as it was named, whatever directory this process goes to later
         self.rt = Path(f"/tmp/bench-kit-{project}-{os.getuid()}")
         self.state_file = self.scratch / "rig.json"
-        self.sway_conf = self.scratch / "sway-bench.conf"
+        self.sway_conf = self.scratch / SWAY_CONF
         self.load_file = self.scratch / "load.json"
         self.redact = dict(redact or {})  # {path: label}: private paths a contender's log must not name (C-19)
         self.stays = False  # True: by hand (`tools/rig.py`): the rig outlives the process that starts it, `down` ends a live run
@@ -426,16 +511,23 @@ class Rig:
                          "Look who made it; the rig does not touch it")
 
     def _starter(self):
-        """What the rig that is up under this name says of itself: its scratch, the process that started it, since when. {} when
-        nothing is up, a kit before 0.4.10 started it, or the directory is not this user's own: whoever made it wrote the record."""
-        f = self.rt / STARTER
-        if not ownership.mine(self.rt, closed=True) or not f.is_file():
-            return {}
-        try:
-            doc = clean.parsed(f.read_text())
-        except (OSError, ValueError):
-            return {}
-        return doc if isinstance(doc, dict) else {}
+        """What the rig that is up under this name says of itself (`started`)."""
+        return started(self.rt)
+
+    def _beside(self, strict=True):
+        """The caller's own programs beside this rig, as a function for the load check, or None: BENCH_KIT_OURS names a process above
+        this one, and the rigs started below that one are no strangers (D-186). Anything else in it stops the start: a number that is
+        not above this process would wave somebody else's load through, and below the session's own systemd runs everything."""
+        said = os.environ.get(OURS, "")
+        if not said:
+            return None
+        pid = int(said) if said.isascii() and said.isdigit() else 0
+        if pid in marker.ancestors() and comm(pid) != "systemd":
+            return lambda: rigs_below(pid)
+        if strict:
+            raise SystemExit(f"rig: {OURS}={clean.line(said)} is no process that started this one. It takes the process id of the program "
+                             "that runs your rigs side by side; take it out to run without")
+        return None
 
     def _other(self):
         """Whose rig of this name is up and in use, in words, or None. In use: the process that started it lives and is neither this
@@ -601,31 +693,12 @@ class Rig:
     def our_pids(self):
         """Every process of our uid whose environment names our RT: what the rig started and anything
         those started. sway (unreadable environ) is not in here; see `sway_pids`."""
-        needle = f"{TOKEN}={self.rt}".encode()
-        pids = []
-        for p in Path("/proc").iterdir():
-            if not p.name.isdigit() or int(p.name) == os.getpid() or gone(int(p.name)):
-                continue
-            try:
-                if p.stat().st_uid == os.getuid() and needle in procfs.environ(p):
-                    pids.append(int(p.name))
-            except OSError:
-                pass
-        return pids
+        return carriers(self.rt)
 
     def sway_pids(self):
         """The rig's sway: every process of ours named `sway` whose command line names THIS rig's config file. The pid in
         a socket's name proves nothing: the number may be another sway's by now, the owner's own."""
-        out = set()
-        conf = str(self.sway_conf).encode()
-        for p in Path("/proc").iterdir():
-            try:
-                if (p.name.isdigit() and p.stat().st_uid == os.getuid() and comm(int(p.name)) == "sway"
-                        and conf in (p / "cmdline").read_bytes().split(b"\0")):
-                    out.add(int(p.name))
-            except OSError:
-                pass
-        return sorted(out)
+        return sways(self.sway_conf)
 
     def _spawn(self, name, cmd, env, logf, find):
         """A daemon through `setsid -f` (re-parented at once, outlives the starter; unda: MPD exited
@@ -638,7 +711,7 @@ class Rig:
             raise RuntimeError(f"{name}: did not come up ({logf})")
         return {"name": name, "pid": pid, "cmd": Path(cmd[0]).name}
 
-    def check_contender(self, pid, no_net=True, private_home=True, wait=2.0, *, cpus=None):
+    def check_contender(self, pid, no_net=True, private_home=True, wait=2.0, *, cpus=None, start=60.0):
         """C-20: read the rig's three claims back from a contender just started, on every run, and raise RuntimeError
         where one does not hold (the caller stops the child):
         - its CPUs are the contender CPUs, or `cpus` (a set of CPU numbers) for a bench that pins its contenders to
@@ -647,13 +720,20 @@ class Rig:
           loopback's;
         - with `private_home` its HOME and XDG homes lie in this rig's scratch.
         `spawn_contender` calls it. A project that puts NO_NET before its own Popen or PtyProbe calls it with that pid
-        right after the start: it returns within milliseconds, when the wrapper has made the namespace. What was read is
+        right after the start: it returns within milliseconds, when the wrapper has made the namespace. On a busy box that
+        takes longer: until the process runs its program nothing is judged (`_to_come`, D-185), and after `start` seconds the
+        error says that it has not started. The `wait` seconds for a claim to hold count from there. What was read is
         counted in `self.isolation` (`rig_isolation` in the manifest); a process gone before it could be read is counted
         as such and proves nothing. `no_net=False` and `private_home=False` are recorded as asked for."""
         self.isolation["checked"] += 1
 
         def note(claim, text):
             self.isolation[claim][text] = self.isolation[claim].get(text, 0) + 1
+        t0 = time.monotonic()
+        while why := _to_come(pid):
+            if (waited := time.monotonic() - t0) >= start:
+                raise RuntimeError(f"pid {pid} has not started its program after {start:g} s: it is still {why}")
+            time.sleep(0.0005 if waited < 0.1 else 0.01)
         if cpus is not None:
             check_pinned(pid, set(cpus), wait=wait)
             note("cpus", f"{format_cpus(set(cpus))}, the caller's")
@@ -780,6 +860,7 @@ class Rig:
         gui = (pr.gui if pr else False) if gui is None else gui
         if reserve is None and pr and pr.reserve != "owner":
             reserve = tuple(pr.reserve)
+        beside = self._beside()
         drv = self.driver_cpus()
         if drv:
             os.sched_setaffinity(0, drv)
@@ -796,8 +877,8 @@ class Rig:
         if there or st:
             self.down(quiet=True, check=False)
         (self.scratch / SENTINEL).touch()
-        # D-093: before anything starts; the caller's own tree is ours, everything else is foreign
-        before = loadcheck.check(cpus=self.contender_cpus())
+        # D-093: before anything starts; the caller's own tree is ours, and its other rigs (D-186), everything else is foreign
+        before = loadcheck.check(cpus=self.contender_cpus(), beside=beside)
         self.load = {"before": before, "after": None, "headroom": []}
         try:
             loadcheck.refuse_above(before, self.force)
@@ -931,7 +1012,7 @@ class Rig:
         st = self.state() or {"procs": []}
         if st.get("load_before") and not quiet:
             # D-093, record only: the rig's own processes are ours until they are stopped below
-            after = loadcheck.check(cpus=self.contender_cpus(), roots=[e["pid"] for e in st["procs"]])
+            after = loadcheck.check(cpus=self.contender_cpus(), roots=[e["pid"] for e in st["procs"]], beside=self._beside(strict=False))
             if self.load is None and self.load_file.exists():  # `rig.py down` in another process
                 self.load = self._kept(self.load_file)
             kept = (self.load or {}).get("headroom") or []
